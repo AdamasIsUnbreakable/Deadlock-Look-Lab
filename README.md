@@ -3,7 +3,8 @@
 Shows what each graphics setting in your Grimoire performance preset looks like in Deadlock when it's turned back on,
 and what it costs in frame time on this PC. The ones you keep are saved to Grimoire.
 
-**Status, 29 December 2026:** the tests pass with a pretend Deadlock. It has no finished measurement from the real game yet.
+**Status, 29 December 2026:** tried once with the real game (build 6965) on one PC. Measuring, clips, Cancel, saving and
+undoing worked. Of the 8 settings only fog visibly changed anything, and no cost was clearly bigger than the noise.
 
 Open it with `python3 look_lab.py`, or with `Look Lab.desktop` once you've put the real path to `look_lab.py` in it. It needs Linux, Steam, Python 3.10 or newer, xdotool,
 ImageMagick, ffmpeg and zstd. There are no Python packages to install.
@@ -49,6 +50,7 @@ the part that runs the game.
   test when ufw is off. It can't check ufw's rules. Other programs on this PC can still connect.
 - The game doesn't say whether it used a setting. If a setting costs nothing and changes nothing in the picture, the
   game may be ignoring it.
+- Pictures and clips can show player names and IDs above heads and a match number, so look at them before you share them.
 - When the game updates, the replay stops working. Look Lab then offers to download a new public match replay.
 
 ## License

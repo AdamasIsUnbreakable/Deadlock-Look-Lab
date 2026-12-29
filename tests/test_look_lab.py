@@ -270,6 +270,16 @@ class Whole(Case):
         self.assertLess(commands.index("demo_timescale 1"), commands.index("timedemo replays/looklab_probe"))
         self.assertIn("demo_gototick 98200", commands)
         self.assertIn("timedemo_end 100120", commands)
+        opened = commands.index("playdemo replays/looklab_probe")
+        before_picture = commands[opened:commands.index("demo_gototick 98200")]
+        for command in ("citadel_hide_replay_hud 1", "citadel_hud_visible 0"):
+            self.assertIn(command, before_picture)
+        hud = ""
+        for command in commands:
+            if command.startswith("citadel_hud_visible "):
+                hud = command
+            elif command.startswith(("demo_timescale 0.25", "timedemo ")):
+                self.assertEqual(hud, f"citadel_hud_visible {int(command.startswith('timedemo '))}")
         self.assertGreater(len(commands) - commands[::-1].index("fps_max 240"), commands.index("fps_max 0"))
         self.assertEqual(self.call("/api/save", {"ids": ["fog"]})["saved"], ["fog"])
         self.assertEqual(self.call("/api/state")["results"], state["results"])

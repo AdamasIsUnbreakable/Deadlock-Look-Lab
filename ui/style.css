@@ -134,3 +134,4 @@ nav button[aria-pressed=true] { background: var(--text); color: var(--ink); }
 .keptrow > :first-child { flex: 1; }
 .keptrow small { display: block; color: var(--warn); }
 .narrow .buttons { margin: 20px 0 12px; }
+.pause { min-width: 88px; } /* so nothing moves when the word changes */

@@ -20,6 +20,7 @@ INSTALL = Path.home() / ".local/share/Steam/steamapps/common/Deadlock/game"
 # None: only remember the value, a later step changes it.
 TEMPORARY = {"fps_max": 0, "fps_max_ui": 0, "citadel_hide_replay_hud": 1, "citadel_hud_visible": 0,
              "engine_no_focus_sleep": 0, "spec_autodirector": None, "timedemo_start": None, "timedemo_end": None}
+HIDE_HUD = [f"{name} {TEMPORARY[name]}" for name in ("citadel_hide_replay_hud", "citadel_hud_visible")]
 
 
 def trial_name(ids):
@@ -278,6 +279,8 @@ class Lab:
         ticks = demo.load(con, name)
         if not ticks:
             raise RuntimeError("The replay didn't load. Try again.")
+        for command in HIDE_HUD:  # opening a replay shows the HUD again
+            con.ask(command, settle=0.2)
         tick = scene.get("tick") or int(ticks * scene["percent"] / 100)
         self._step(step="Taking the picture")
         if not demo.hold(con, tick):
@@ -289,6 +292,7 @@ class Lab:
         with Gpu() as gpu:
             for n in range(1, test["runs"] + 1):
                 self._step(step=f"Measuring, run {n} of {test['runs']}")
+                con.ask("citadel_hud_visible 1", settle=0.2)  # the same in every run, and like a real match
                 run = demo.benchmark(con, name, tick, tick + test["ticks"])
                 if not run:
                     raise RuntimeError("Deadlock's benchmark gave no answer. Try again.")

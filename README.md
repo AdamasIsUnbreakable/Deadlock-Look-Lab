@@ -1,0 +1,59 @@
+# Look Lab
+
+Shows what each graphics setting in your Grimoire performance preset looks like in Deadlock when it's turned back on,
+and what it costs in frame time on this PC. The ones you keep are saved to Grimoire.
+
+**Status, 29 December 2026:** the tests pass with a pretend Deadlock. It has no finished measurement from the real game yet.
+
+Open it with `python3 look_lab.py`, or with `Look Lab.desktop` once you've put the real path to `look_lab.py` in it. It needs Linux, Steam, Python 3.10 or newer, xdotool,
+ImageMagick, ffmpeg and zstd. There are no Python packages to install.
+
+## Where to change things
+
+| To change | Open |
+|---|---|
+| Which settings there are, their names and descriptions, the scenes, the FPS marks | `settings.json` |
+| Colours, fonts, sizes, spacing | `ui/style.css` (colours and fonts are at the top) |
+| The longer sentences | `ui/text.js` |
+| What is on each page and what the buttons do | `ui/app.js` (one function per page) |
+| How long the clips are and how sharp | `clip` in `settings.json` |
+| How a clip is recorded | `looklab/clip.py` |
+| What one test does in the game | `looklab/lab.py`, from `_trial` down |
+| How gameinfo.gi and Grimoire's notes are changed | `looklab/preset.py` (reading), `looklab/store.py` (writing) |
+
+`python3 tests/pretend.py page` opens the whole tool with a pretend Deadlock, to work on the page without the game.
+`python3 -m unittest discover -s tests` runs the tests, also without the game (about a minute; close Deadlock first).
+
+`ui/` only talks to the rest through the addresses in `looklab/server.py`, so the page can be replaced without touching
+the part that runs the game.
+
+## How it works
+
+- Every setting in `settings.json` lists lines of gameinfo.gi. Turning it on undoes Grimoire's change to those lines.
+- A test swaps gameinfo.gi, opens Deadlock with `-insecure` (no matchmaking), pauses a replay, takes a picture, records
+  a clip, runs Valve's benchmark 4 times and ignores the first run, which is always faster. Then it closes the game and puts
+  gameinfo.gi back. If the PC dies halfway, the next start puts it back. If something else changed gameinfo.gi in the
+  meantime (a game update, Grimoire), that newer file stays and the old one is kept next to the results.
+- A clip is recorded while the replay plays 4 times slower, before the benchmark. ffmpeg then speeds it up and gives it
+  the average frame rate the benchmark measured, so recording can't change the numbers or the clip's frame rate. If
+  recording fails, the test still counts and `results.json` says why under `clipProblem`.
+- Saving makes the same line changes for good and adds them to Grimoire's own notes (`grimoire-performance.json`), the
+  way Grimoire records edits made by hand. Tried with Grimoire's own code: they survive applying the preset again and a
+  game update that wipes gameinfo.gi.
+- Results are in `~/.local/share/looklab`. They count for one config, game version and replay, and start over when any
+  of those change. `console.log` there can hold player names, so don't share it.
+
+## Good to know
+
+- Deadlock's console (port 29000) has no password and listens on the whole network during a test. Look Lab refuses to
+  test when ufw is off. It can't check ufw's rules. Other programs on this PC can still connect.
+- The game doesn't say whether it used a setting. If a setting costs nothing and changes nothing in the picture, the
+  game may be ignoring it.
+- When the game updates, the replay stops working. Look Lab then offers to download a new public match replay.
+
+## License
+
+The code is under the MIT license (`LICENSE`). Two things in here are not:
+
+- The pictures in `ui/scenes` show Deadlock, and the game's art belongs to Valve.
+- The Sofia Sans fonts in `ui/fonts` are under the SIL Open Font License (`ui/fonts/OFL.txt`).

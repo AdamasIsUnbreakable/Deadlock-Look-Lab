@@ -1,0 +1,103 @@
+{
+  "settings": [
+    {
+      "id": "shadows",
+      "name": "Sun shadows",
+      "about": "Buildings and walls cast full shadows again.",
+      "lines": [
+        "r_citadel_shadow_quality", "r_rendersun", "vis_sunlight_enable", "r_size_cull_threshold_shadow",
+        "r_citadel_shadowdb", "r_citadel_sun_shadow_slope_scale_depth_bias", "lb_enable_shadow_casting",
+        "lb_barnlight_shadowmap_scale", "lb_csm_cascade_size_override", "lb_csm_draw_alpha_tested",
+        "lb_csm_draw_translucent", "lb_csm_override_staticgeo_cascades", "lb_csm_override_staticgeo_cascades_value",
+        "lb_csm_cross_fade_override", "lb_csm_distance_fade_override", "lb_csm_receiver_plane_depth_bias",
+        "lb_csm_receiver_plane_depth_bias_transmissive_backface", "lb_dynamic_shadow_resolution_base",
+        "lb_dynamic_shadow_resolution_quantization", "lb_dynamic_shadow_penumbra", "lb_precomputed_shadowmap_enable",
+        "lb_shadow_texture_height_override", "lb_shadow_texture_width_override", "lb_sun_csm_size_cull_threshold_texels",
+        "sc_instanced_mesh_size_cull_bias_shadow", "sparseshadowtree_enable_rendering",
+        "csm_cascade0_override_dist", "csm_cascade1_override_dist", "csm_cascade2_override_dist",
+        "csm_cascade3_override_dist", "csm_max_dist_between_caster_and_receiver", "csm_max_num_cascades_override",
+        "csm_max_visible_dist", "csm_res_override_0", "csm_res_override_1", "csm_res_override_2", "csm_res_override_3",
+        "SceneSystem/SparseShadowTrees", "SceneSystem/ShadowmapMaxFilterRadius", "SceneSystem/CSMCascadeResolution",
+        "SceneSystem/DefaultShadowTextureWidth", "SceneSystem/DefaultShadowTextureHeight",
+        "SceneSystem/SunLightMaxCascadeSize"
+      ]
+    },
+    {
+      "id": "contact",
+      "name": "Corner shading",
+      "about": "Darkens the spots where walls meet the ground.",
+      "lines": [
+        "r_ssao", "r_ssao_strength", "r_ssao_blur", "r_citadel_ssao_quality", "r_citadel_ssao_radius",
+        "r_citadel_ssao_denoise_passes", "r_citadel_ssao_thin_occluder_compensation", "r_aoproxy_cull_dist",
+        "SceneSystem/PunctualContactShadows"
+      ]
+    },
+    {
+      "id": "grass",
+      "name": "Grass",
+      "about": "Brings back the grass. There may be none to see while the map has snow.",
+      "lines": [
+        "r_grass_quality", "r_grass_start_fade", "r_grass_end_fade", "r_world_wind_frequency_grass",
+        "WorldRenderer/GrassCastsShadows"
+      ]
+    },
+    {
+      "id": "clutter",
+      "name": "Street clutter",
+      "about": "Small props on the streets.",
+      "lines": [
+        "sc_clutter_enable", "sc_clutter_density_full_size", "sc_clutter_density_none_size", "sc_instanced_mesh_enable",
+        "sc_instanced_mesh_gpu_density_culling"
+      ]
+    },
+    {
+      "id": "fog",
+      "name": "Fog",
+      "about": "Distant buildings fade out.",
+      "warn": "Fog can hide enemies",
+      "lines": [
+        "fog_enable", "r_citadel_fog_quality", "volume_fog_enable_jitter", "volume_fog_intermediate_textures_hdr",
+        "SceneSystem/NonTexturedGradientFog", "SceneSystem/CubemapFog", "SceneSystem/VolumetricFog",
+        "SceneSystem/FogCachedShadowTileSize", "SceneSystem/FogCachedShadowTileMaxFilterRadius"
+      ]
+    },
+    {
+      "id": "bloom",
+      "name": "Glow around lights",
+      "about": "Lamps, signs and windows get a soft glow.",
+      "lines": ["r_effects_bloom", "r_post_bloom", "mat_tonemap_bloom_scale"]
+    },
+    {
+      "id": "cables",
+      "name": "Hanging cables",
+      "about": "Wires strung between the buildings.",
+      "lines": [
+        "r_drawropes", "r_ropetranslucent", "rope_collide", "rope_smooth_enlarge", "rope_smooth_maxalpha",
+        "rope_smooth_maxalphawidth", "rope_smooth_minalpha", "rope_smooth_minwidth", "rope_subdiv", "rope_wind_dist"
+      ]
+    },
+    {
+      "id": "textures",
+      "name": "Sharper textures",
+      "about": "Walls, streets and signs get their full detail back.",
+      "lines": [
+        "r_texture_stream_max_resolution", "r_texture_stream_mip_bias", "r_texture_stream_resolution_bias",
+        "r_texture_lod_scale", "r_texturefilteringquality", "r_texture_pool_size", "r_texture_budget_threshold",
+        "RenderSystem/MinStreamingPoolSizeMB"
+      ]
+    }
+  ],
+  "replay": {
+    "file": "looklab_probe",
+    "scenes": [
+      {"id": "neon", "name": "Neon street", "tick": 98200, "thumb": "scenes/neon.jpg"},
+      {"id": "rooftop", "name": "Rooftop", "tick": 20000, "thumb": "scenes/rooftop.jpg"},
+      {"id": "yard", "name": "Brick yard", "tick": 12000, "thumb": "scenes/yard.jpg"},
+      {"id": "tracks", "name": "Train tracks", "tick": 72000, "thumb": "scenes/tracks.jpg"}
+    ]
+  },
+  "newReplay": {"file": "looklab_replay", "moments": [20, 40, 60, 80]},
+  "test": {"runs": 4, "ignoreFirst": 1, "ticks": 1920, "tooSmallMs": 0.16},
+  "clip": {"seconds": 5, "slowMotion": 4, "recordFps": 60, "height": 1080},
+  "fpsMarks": [280, 144, 100]
+}

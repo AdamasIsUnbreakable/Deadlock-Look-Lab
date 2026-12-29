@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Look Lab
+Comment=See what each graphics setting looks like and costs
+Exec=python3 "/path/to/look_lab.py"
+Icon=preferences-desktop-display
+Terminal=false
+Categories=Game;

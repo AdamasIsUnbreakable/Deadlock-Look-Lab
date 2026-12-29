@@ -1,0 +1,324 @@
+"""The tests themselves: which trials to run, what one trial does, and the results on disk.
+
+A trial is the old config plus some looks, in one scene. "base" is the old config alone. Every trial opens
+Deadlock, takes a picture, records a clip, measures, and closes it again.
+"""
+import json
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from . import capture, clip, demo, game, replay
+from .preset import PresetError, digest, lift
+from .store import STATE, Store, write
+from .vconsole import Cancelled
+
+INSTALL = Path.home() / ".local/share/Steam/steamapps/common/Deadlock/game"
+# Values for one test. The game keeps some of them when it quits, so the old ones are put back.
+# None: only remember the value, a later step changes it.
+TEMPORARY = {"fps_max": 0, "fps_max_ui": 0, "citadel_hide_replay_hud": 1, "citadel_hud_visible": 0,
+             "engine_no_focus_sleep": 0, "spec_autodirector": None, "timedemo_start": None, "timedemo_end": None}
+
+
+def trial_name(ids):
+    return "+".join(sorted(ids)) or "base"
+
+
+class Gpu:
+    """Average load and highest memory use of an Nvidia card while the body runs. Stays empty on other cards."""
+
+    def __enter__(self):
+        self.rows = []
+        try:
+            self.proc = subprocess.Popen(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used",
+                                          "--format=csv,noheader,nounits", "-l", "1"],
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        except OSError:
+            self.proc = None
+            return self
+        self.thread = threading.Thread(target=lambda: self.rows.extend(self.proc.stdout), daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        if self.proc:
+            self.proc.terminate()
+            self.proc.wait()
+            self.thread.join(2)
+            self.proc.stdout.close()
+
+    def result(self):
+        got = [[int(n) for n in re.findall(r"\d+", row)] for row in self.rows]
+        got = [row for row in got if len(row) == 2]
+        if not got:
+            return {}
+        return {"gpu": round(sum(row[0] for row in got) / len(got)), "vram": max(row[1] for row in got)}
+
+
+class Lab:
+    def __init__(self, config, install=INSTALL, state=STATE):
+        self.config, self.mod, self.state = config, Path(install) / "citadel", Path(state)
+        self.store = Store(self.mod, self.state)
+        self.recording = self.state / "recording.mkv"  # big, and gone again after every test
+        self.looks = {s["id"]: s for s in config["settings"]}
+        self.lock, self.cancel = threading.RLock(), threading.Event()
+        self.job, self.message, self.worker = None, "", None
+
+    def recover(self):
+        """Clean up after a test that was cut off. Only call this when no other Look Lab can be running."""
+        try:
+            self.recording.unlink(missing_ok=True)
+            if self.store.journal.exists():
+                game.stop_offline_clients()
+            if self.store.restore():
+                self.message = "The last test was cut off. Your config is back to how it was."
+        except (PresetError, OSError, ValueError) as e:  # shown in the page, which still has to open
+            self.message = str(e)
+
+    def stop(self):
+        """Cancel the running test and wait until the game is closed and the files are back."""
+        self.cancel.set()
+        if self.worker:
+            self.worker.join()
+
+    # What there is to test
+
+    def build(self):
+        return int(re.search(r"ClientVersion=(\d+)", (self.mod / "steam.inf").read_text())[1])
+
+    def replay(self):
+        """(name, scenes) of a replay that fits the installed game, or None."""
+        ours, new, build = self.config["replay"], self.config["newReplay"], self.build()
+        moments = [{"id": f"at{p}", "name": f"Moment {i}", "percent": p} for i, p in enumerate(new["moments"], 1)]
+        for name, scenes in ((ours["file"], ours["scenes"]), (new["file"], moments)):
+            path = self.mod / "replays" / f"{name}.dem"
+            if path.exists() and replay.build_of(path) == build:
+                return name, scenes
+        return None
+
+    def results_dir(self):
+        """Results only count for the same config, game build and replay."""
+        name, _scenes = self.replay()
+        stamp = int((self.mod / "replays" / f"{name}.dem").stat().st_mtime)
+        key = digest(f"{digest(self.store.baseline())} {self.build()} {name} {stamp}".encode())[:16]
+        return self.state / "results" / key
+
+    def results(self):
+        return self._read_results(self.results_dir())
+
+    @staticmethod
+    def _read_results(folder):
+        try:
+            return json.loads((folder / "results.json").read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def problem(self):
+        """What stops a test right now: {"id", "text"} or None."""
+        if not self.store.gameinfo.exists() or not (self.mod / "steam.inf").exists():
+            return {"id": "install", "text": "Deadlock wasn't found on this PC."}
+        if not self.replay():
+            return {"id": "replay", "text": "Deadlock has updated, so the old replay won't play anymore."}
+        if not game.firewall_on():
+            return {"id": "firewall", "text": "Your firewall is off. Turn it on before testing, because Deadlock can be "
+                                              "controlled over your network while a test runs."}
+        return None
+
+    def status(self):
+        with self.lock:
+            problem = self.problem()
+            if problem and problem["id"] == "install":
+                return {"problem": problem, "settings": [], "scenes": [], "results": {}, "saved": [], "job": None,
+                        "message": self.message}
+            old, found = self.store.baseline(), self.replay()
+            return {
+                "problem": problem,
+                "settings": [{**{k: look.get(k, "") for k in ("id", "name", "about", "warn")},
+                              "limited": bool(lift(old, look["lines"])[1])} for look in self.looks.values()],
+                "scenes": found[1] if found else [],
+                "results": self.results() if found else {},
+                "resultsId": self.results_dir().name if found else "",
+                "saved": self.store.saved(),
+                "job": self.job and {**self.job, "cancelling": self.cancel.is_set(), "seconds": round(time.monotonic() - self.job["started"])},
+                "message": self.message,
+                "tooSmallMs": self.config["test"]["tooSmallMs"],
+                "fpsMarks": self.config["fpsMarks"],
+            }
+
+    # Jobs
+
+    def _start(self, job, work):
+        with self.lock:
+            if self.job:
+                raise PresetError("A test is already running.")
+            self.cancel.clear()
+            self.message = ""
+            self.job = {"step": "", "done": 0, "started": time.monotonic(), **job}
+            self.worker = threading.Thread(target=self._run, args=(work,), daemon=True)
+            self.worker.start()
+
+    def _run(self, work):
+        message = ""
+        try:
+            work()
+        except Cancelled:
+            message = "Download cancelled." if self.job["kind"] == "replay" else \
+                "Test cancelled. Your config is back to how it was."
+        except Exception as e:  # shown in the page, because nobody reads the terminal
+            message = str(e) or type(e).__name__
+        with self.lock:
+            self.message, self.job = message, None
+
+    def _step(self, **now):
+        with self.lock:
+            self.job.update(now)
+
+    def measure(self, scene, trials):
+        problem = self.problem()
+        if problem:
+            raise PresetError(problem["text"])
+        found = next((s for s in self.replay()[1] if s["id"] == scene), None)
+        if not found or not all(i in self.looks for ids in trials for i in ids):
+            raise PresetError("That scene or setting doesn't exist.")
+        have = self.results().get(scene, {})
+        todo = ([[]] if "base" not in have else []) + [ids for ids in trials if ids]
+
+        def work():
+            for n, ids in enumerate(todo):
+                self._step(done=n, trial=ids)
+                self._trial(found, ids)
+        self._start({"kind": "measure", "scene": scene, "trials": len(todo), "trial": todo[0] if todo else []}, work)
+
+    def new_replay(self):
+        def work():
+            self._step(step="Downloading a replay")
+            match = replay.recent_match((self.mod / "steam.inf").stat().st_mtime)
+            target = self.mod / "replays" / f"{self.config['newReplay']['file']}.dem"
+            target.parent.mkdir(exist_ok=True)
+            if replay.fetch(match, target, self.cancel) != self.build():
+                raise PresetError("That replay is from a different version of Deadlock. Try again in an hour.")
+        self._start({"kind": "replay"}, work)
+
+    def save(self, ids):
+        with self.lock:
+            if self.job:
+                raise PresetError("Wait for the test to finish first.")
+            if game.APP_ID in game.running_apps():
+                raise PresetError("Close Deadlock first, then save.")
+            ids = [i for i in self.looks if i in ids]
+            self.store.save(ids, self._lines(ids))
+
+    # One trial
+
+    def _lines(self, ids):
+        """The gameinfo.gi lines behind these looks."""
+        return [line for i in ids for line in self.looks[i]["lines"]]
+
+    def _trial(self, scene, ids):
+        problem = self.problem()  # again for every test: the firewall can be turned off halfway through a list
+        if problem:
+            raise PresetError(problem["text"])
+        started, name = time.monotonic(), trial_name(ids)
+        folder = self.results_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        patched, _changed = lift(self.store.baseline(), self._lines(ids))
+        picture = f"{scene['id']}-{name}-{int(time.time())}.png"
+        try:
+            got = self._in_game(scene, patched, folder / picture)
+        finally:
+            self.recording.unlink(missing_ok=True)
+        results = self._read_results(folder)
+        results.setdefault(scene["id"], {})[name] = {**got, "picture": picture,
+                                                     "seconds": round(time.monotonic() - started)}
+        write(folder / "results.json", json.dumps(results, indent=1).encode())
+
+    def _in_game(self, scene, patched, picture):
+        with self.store.swap(patched), (self.state / "console.log").open("w") as log:
+            self._step(step="Opening Deadlock")
+            con, old = game.launch(self.cancel, log=log), {}
+            try:
+                try:
+                    con.wait_quiet(6, 120)
+                except ConnectionError:
+                    if game.no_monitor():
+                        raise RuntimeError("Deadlock can't open without a monitor. Turn on a monitor and try again.") from None
+                    raise
+                self._remember(con, old)
+                self._step(step="Loading the replay")
+                got, timing = self._look(con, scene, picture)
+            finally:
+                self._put_back(con, old)
+        return {**got, **self._cut(picture.with_suffix(".mp4"), timing, got["ms"])}
+
+    def _remember(self, con, old):
+        for name, value in TEMPORARY.items():
+            m = re.search(rf"{name}\W*=\s*\"?([\w.+-]+)", con.ask(name, settle=0.4))
+            if m:
+                old[name] = m[1]
+                if value is not None:
+                    con.ask(f"{name} {value}", settle=0.2)
+
+    def _put_back(self, con, old):
+        self._step(step="Closing Deadlock")
+        con.cancel = threading.Event()  # clicking Cancel again must not stop this part
+        try:
+            for name, value in old.items():
+                con.ask(f"{name} {value}", settle=0.2)
+        except OSError:
+            pass  # the game is gone already
+        finally:
+            closed = game.close(con)
+        if not closed:
+            raise RuntimeError("Deadlock didn't close. Close it yourself before the next test.")
+
+    def _look(self, con, scene, picture):
+        test, (name, _scenes) = self.config["test"], self.replay()
+        ticks = demo.load(con, name)
+        if not ticks:
+            raise RuntimeError("The replay didn't load. Try again.")
+        tick = scene.get("tick") or int(ticks * scene["percent"] / 100)
+        self._step(step="Taking the picture")
+        if not demo.hold(con, tick):
+            raise RuntimeError("The replay didn't pause. Try again.")
+        if not capture.by_window(picture):
+            raise RuntimeError("No picture could be taken of the Deadlock window.")
+        timing = self._record(con, tick)
+        runs = []
+        with Gpu() as gpu:
+            for n in range(1, test["runs"] + 1):
+                self._step(step=f"Measuring, run {n} of {test['runs']}")
+                run = demo.benchmark(con, name, tick, tick + test["ticks"])
+                if not run:
+                    raise RuntimeError("Deadlock's benchmark gave no answer. Try again.")
+                runs.append(run)
+                con.sleep(3)
+        kept = runs[test["ignoreFirst"]:]
+        return {**{k: round(sum(r[k] for r in kept) / len(kept), 3) for k in ("ms", "p95_ms")},
+                "runs": [r["ms"] for r in runs], **gpu.result()}, timing
+
+    # The clip. A test without one still counts, so a problem here is only noted in the results.
+
+    def _record(self, con, tick):
+        want = self.config["clip"]
+        self._step(step="Recording the clip")
+        try:
+            return clip.record(con, tick, want["seconds"], want["slowMotion"], want["recordFps"], self.recording)
+        except ConnectionError:
+            raise  # Deadlock itself is gone
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            return {"problem": str(e)}
+
+    def _cut(self, target, timing, ms):
+        """What the results say about the clip."""
+        if "problem" in timing:
+            return {"clipProblem": timing["problem"]}
+        want = self.config["clip"]
+        self._step(step="Finishing the clip")
+        try:
+            fps = clip.cut(self.recording, target, timing, want["seconds"], 1000 / ms, want["height"])
+            return {"clip": target.name, "clipFps": round(fps, 1)}
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            target.unlink(missing_ok=True)
+            return {"clipProblem": str(e)}

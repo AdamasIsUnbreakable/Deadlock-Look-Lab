@@ -181,13 +181,11 @@ for (const type of ["keydown", "keyup"]) {
 
 // Both sides wait for each other at the start, and the second one speeds up or slows down a little to stay level
 function keepLevel() {
-  const [a, b] = playing;
-  if (my.paused) {
-    // nothing to do
-  } else if (playing.some((v) => v.ended)) { // checked first, because Firefox never calls a video that ended ready
-    for (const v of playing) { v.pause(); v.currentTime = 0; }
-  } else if (a && playing.every((v) => v.readyState >= 3 && !v.seeking)) {
-    for (const v of playing) if (v.paused) v.play().catch(() => {});
+  const running = my.paused ? [] : playing, [a, b] = running;
+  if (running.some((v) => v.ended)) { // checked first, because Firefox never calls a video that ended ready
+    for (const v of running) { v.pause(); v.currentTime = 0; }
+  } else if (a && running.every((v) => v.readyState >= 3 && !v.seeking)) {
+    for (const v of running) if (v.paused) v.play().catch(() => {});
     if (b) {
       const behind = a.currentTime - b.currentTime;
       if (Math.abs(behind) > 0.5) b.currentTime = a.currentTime;

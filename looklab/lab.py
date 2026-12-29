@@ -149,7 +149,8 @@ class Lab:
             return {
                 "problem": problem,
                 "settings": [{**{k: look.get(k, "") for k in ("id", "name", "about", "warn")},
-                              "limited": bool(lift(old, look.get("lines", []))[1]) or video.differs(now, look.get("video", {}))} for look in self.looks.values() if "lines" in look or self.store.video],
+                              "limited": self._limited(look, old, now)}
+                             for look in self.looks.values() if "lines" in look or self.store.video],
                 "scenes": found[1] if found else [],
                 "results": self.results() if found else {},
                 "resultsId": self.results_dir().name if found else "",
@@ -159,6 +160,11 @@ class Lab:
                 "tooSmallMs": self.config["test"]["tooSmallMs"],
                 "fpsMarks": self.config["fpsMarks"],
             }
+
+    @staticmethod
+    def _limited(look, gameinfo, settings):
+        """Whether the old config holds this look back, in gameinfo.gi or in the video settings."""
+        return bool(lift(gameinfo, look.get("lines", []))[1]) or video.differs(settings, look.get("video", {}))
 
     # Jobs
 

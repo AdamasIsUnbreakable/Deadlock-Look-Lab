@@ -105,7 +105,8 @@ class Store:
         self._check_clean()
         original = self.gameinfo.read_bytes()
         write(self.state / "gameinfo.backup", original)
-        info, settings = {"path": str(self.gameinfo), "original": digest(original), "patched": digest(patched)}, None
+        info = {"path": str(self.gameinfo), "original": digest(original), "patched": digest(patched)}
+        settings = None
         if self.video:
             now = self.video.read_bytes()
             settings = video.change(self.video_baseline(), values or {})

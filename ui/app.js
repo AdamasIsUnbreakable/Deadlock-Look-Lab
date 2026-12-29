@@ -334,7 +334,7 @@ function keptPage() {
     el("div.buttons", {},
       list.length > 1 && button(".outline", together ? "Measured together" : "Measure these together",
         () => { my.tab = "compare"; measure(my.kept); }, { disabled: !!together || blocked() }),
-      button(".main", "Save to Grimoire", () => save(my.kept, my.kept.length ? TEXT.savedNow : TEXT.undone), { disabled: !dirty() || !!lab.job }),
+      button(".main", "Save these settings", () => save(my.kept, my.kept.length ? TEXT.savedNow : TEXT.undone), { disabled: !dirty() || !!lab.job }),
       lab.saved.length > 0 && button(".outline", "Undo the save", () => save([], TEXT.undone), { disabled: !!lab.job })),
     el("p.quiet", {}, lab.saved.length && dirty() ? TEXT.changed : TEXT.save));
 }
@@ -342,7 +342,7 @@ function keptPage() {
 function finishPage() {
   const names = kept().map((s) => s.name).join(", ");
   return el("div.narrow", {}, el("h1", {}, "Save your changes first?"),
-    el("p", {}, names ? `You kept ${names}, and that isn't saved to Grimoire yet.` : "You removed everything you had saved. Saving puts your old settings back in Grimoire."),
+    el("p", {}, names ? `You kept ${names}, and that isn't saved yet.` : "You removed everything you had saved. Saving puts your old settings back."),
     el("div.buttons", {}, button(".main", "Save and finish", saveAndClose), button(".outline", "Finish without saving", close),
       button(".outline", "Keep testing", () => go("compare"))));
 }
@@ -350,7 +350,7 @@ function finishPage() {
 function donePage() {
   const names = lab.settings.filter((s) => lab.saved.includes(s.id)).map((s) => s.name).join(", ");
   return el("div.narrow", {}, el("h1", {}, "All done"),
-    el("p", {}, names ? `Saved in Grimoire: ${names}.` : "Your config is the same as before. No new settings are saved."), el("p", {}, TEXT.closed));
+    el("p", {}, names ? `Saved: ${names}.` : "Your config is the same as before. No new settings are saved."), el("p", {}, TEXT.closed));
 }
 
 // Frame

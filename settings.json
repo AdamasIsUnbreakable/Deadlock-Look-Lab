@@ -1,6 +1,36 @@
 {
   "settings": [
     {
+      "id": "resolution",
+      "name": "Full resolution",
+      "about": "Draws every pixel of your screen, with DLSS only smoothing the edges.",
+      "video": {"r_citadel_dlss_settings_mode": "4", "mat_viewportscale": "1.0"}
+    },
+    {
+      "id": "dlss",
+      "name": "Newer DLSS model",
+      "about": "A different way of scaling the picture up. Look at thin lines and anything that moves.",
+      "video": {"r_dlss_preset": "10"}
+    },
+    {
+      "id": "hightextures",
+      "name": "High textures",
+      "about": "The highest texture quality in Deadlock's video menu.",
+      "video": {"r_texture_stream_mip_bias": "0"}
+    },
+    {
+      "id": "ultrashadows",
+      "name": "Ultra shadows",
+      "about": "The highest shadow quality in Deadlock's video menu.",
+      "video": {"r_citadel_shadow_quality": "3"}
+    },
+    {
+      "id": "ultracorners",
+      "name": "Ultra corner shading",
+      "about": "The highest setting for the dark spots where walls meet the ground.",
+      "video": {"r_citadel_ssao_quality": "4"}
+    },
+    {
       "id": "shadows",
       "name": "Sun shadows",
       "about": "Buildings and walls cast full shadows again.",
@@ -98,6 +128,6 @@
   },
   "newReplay": {"file": "looklab_replay", "moments": [20, 40, 60, 80]},
   "test": {"runs": 4, "ignoreFirst": 1, "ticks": 1920, "tooSmallMs": 0.16},
-  "clip": {"seconds": 5, "slowMotion": 4, "recordFps": 60, "height": 1080},
+  "clip": {"seconds": 5, "slowMotion": 4, "recordFps": 60, "height": 1440},
   "fpsMarks": [280, 144, 100]
 }

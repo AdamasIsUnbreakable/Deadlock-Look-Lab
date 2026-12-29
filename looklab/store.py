@@ -3,6 +3,8 @@
 Each write is preceded by a backup in STATE. A swap and a save each leave a journal until they are done, so
 restore() can put things back after a power cut. A save also remembers what the files were, so it can be changed
 or undone later.
+
+The game writes video.txt itself, so a save there only remembers the settings it changed, not the whole file.
 """
 import json
 import os
@@ -11,6 +13,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import video
 from .preset import PresetError, digest, lift, preset_id, remember
 
 STATE = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "looklab"
@@ -53,7 +56,8 @@ def read(path):
 
 
 class Store:
-    def __init__(self, mod, state=STATE):
+    def __init__(self, mod, state=STATE, video_file=None):
+        self.video, self.video_record = video_file, Path(state) / "saved-video.json"
         self.gameinfo, self.sidecar, self.state = mod / "gameinfo.gi", mod / "grimoire-performance.json", Path(state)
         self.journal, self.record = self.state / "swap.json", self.state / "saved.json"
         self.saving = self.state / "saving.json"
@@ -66,6 +70,7 @@ class Store:
         if not self.journal.exists():
             return False
         info = json.loads(self.journal.read_text())
+        self._restore_video(info)
         path, backup = Path(info["path"]), self.state / "gameinfo.backup"
         if not path.parent.exists():
             raise PresetError("Deadlock wasn't found, so gameinfo.gi can't be put back yet. Open Look Lab again when it's there.")
@@ -84,16 +89,33 @@ class Store:
         remove(self.journal)
         return now != original
 
+    def _restore_video(self, info):
+        """The game can write this file when it closes, so it goes back whatever is in it now."""
+        if "video" not in info:
+            return
+        path, original = Path(info["video"]), (self.state / "video.backup").read_bytes()
+        if digest(original) != info["videoOriginal"]:
+            raise PresetError(f"The backup {self.state / 'video.backup'} is damaged, so video.txt was left alone.")
+        if path.parent.exists() and read(path) != original:
+            write(path, original)
+
     @contextmanager
-    def swap(self, patched):
-        """Run the body with `patched` as gameinfo.gi."""
+    def swap(self, patched, values=None):
+        """Run the body with `patched` as gameinfo.gi and the video settings in `values`."""
         self._check_clean()
         original = self.gameinfo.read_bytes()
         write(self.state / "gameinfo.backup", original)
-        write(self.journal, json.dumps({"path": str(self.gameinfo), "original": digest(original),
-                                        "patched": digest(patched)}).encode())
+        info, settings = {"path": str(self.gameinfo), "original": digest(original), "patched": digest(patched)}, None
+        if self.video:
+            now = self.video.read_bytes()
+            settings = video.change(self.video_baseline(), values or {})
+            write(self.state / "video.backup", now)
+            info.update(video=str(self.video), videoOriginal=digest(now))
+        write(self.journal, json.dumps(info).encode())
         try:
             write(self.gameinfo, patched)
+            if settings is not None:
+                write(self.video, settings)
             yield
         finally:
             self.restore()
@@ -118,7 +140,36 @@ class Store:
 
     def saved(self):
         record = self._record()
-        return record["ids"] if record else []
+        return [*self._saved_video()["looks"], *(record["ids"] if record else [])]
+
+    # video.txt
+
+    def _current_video(self):
+        """video.txt, or during a test the one that goes back afterwards."""
+        return (self.state / "video.backup" if self.journal.exists() else self.video).read_bytes()
+
+    def _saved_video(self):
+        """{"looks": {id: its settings}, "old": what they were}, without looks that were changed in the game since."""
+        try:
+            record, now = json.loads(self.video_record.read_text()), self._current_video()
+        except (OSError, ValueError, AttributeError):
+            return {"looks": {}, "old": {}}
+        looks = {i: values for i, values in record["looks"].items() if not video.differs(now, values)}
+        ours = {name for values in looks.values() for name in values}
+        return {"looks": looks, "old": {name: value for name, value in record["old"].items() if name in ours}}
+
+    def video_baseline(self):
+        """The video settings as they were before anything Look Lab saved."""
+        return video.change(self._current_video(), self._saved_video()["old"]) if self.video else b""
+
+    def _video_files(self, looks):
+        """What a save with exactly these `looks` ({id: settings}) writes."""
+        if not self.video or not (looks or self.video_record.exists()):
+            return {}
+        before = self.video_baseline()
+        old, values = video.read(before), {k: v for look in looks.values() for k, v in look.items()}
+        record = json.dumps({"looks": looks, "old": {k: old[k] for k in values if k in old}}).encode() if looks else None
+        return {self.video_record: record, self.video: video.change(before, values)}
 
     def _before(self):
         if self._record():
@@ -129,10 +180,13 @@ class Store:
         """The old config: gameinfo.gi as it was before anything Look Lab saved."""
         return self._before()[0]
 
-    def save(self, ids, names):
-        """Make the saved looks exactly `ids`. An empty list puts both files back as they were."""
+    def save(self, ids, names, looks=None):
+        """Make the saved looks exactly `ids` (in gameinfo.gi) and `looks` (video settings by id).
+        Without any, everything goes back to how it was."""
         self._check_clean()
-        old = self._record()
+        old, more = self._record(), self._video_files(looks or {})
+        if more and not ids and not old:  # only video settings, so gameinfo.gi and Grimoire have no part in this
+            return self._write_all(more)
         before, notes = self._before()
         preset = preset_id(before)
         if not preset or notes is None:
@@ -147,7 +201,7 @@ class Store:
             write(self.state / "saved-gameinfo.before", before)
             write(self.state / "saved-grimoire.before", notes)
             record = json.dumps({"ids": ids, "after": digest(after), "afterNotes": digest(after_notes)}).encode()
-        self._write_all({self.record: record, self.gameinfo: after, self.sidecar: after_notes})
+        self._write_all({self.record: record, self.gameinfo: after, self.sidecar: after_notes, **more})
 
     def _write_all(self, files):
         """Write all of `files` (None removes one), or none of them if that fails or is cut off."""

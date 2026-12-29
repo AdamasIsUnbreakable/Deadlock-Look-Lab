@@ -29,6 +29,10 @@ GAMEINFO = (
     '\t\tfog_enable "false" // grimoire-perf added\r\n\t\tr_drawropes "false" // grimoire-perf added\r\n'
     '\t\tr_texture_pool_size "256" // grimoire-perf added\r\n\t\tfps_max "400" // grimoire-perf was "0"\r\n'
     '\t\t// ==== Grimoire Performance Config END ====\r\n\t\tr_ssao_mine "0"\r\n\t}\r\n}\r\n').encode()
+VIDEO = b'"video.cfg"\n{\n\t"Version"\t\t"15"\n\t"setting.defaultres"\t\t"2560"\n\t"setting.r_citadel_upscaling"\t\t"4"\n' \
+    b'\t"setting.r_citadel_dlss_settings_mode"\t\t"3"\n\t"setting.mat_viewportscale"\t\t"0.670000"\n' \
+    b'\t"setting.r_dlss_preset"\t\t"6"\n\t"setting.r_texture_stream_mip_bias"\t\t"1"\n' \
+    b'\t"setting.r_citadel_shadow_quality"\t\t"2"\n\t"setting.r_citadel_ssao_quality"\t\t"2"\n}\n'
 # What each line costs once it is out of the way
 COSTS = {"r_citadel_shadow_quality": .62, "r_ssao": .48, "r_grass_quality": .31, "sc_clutter_enable": .27,
          "fog_enable": .22, "r_drawropes": .05, "r_texture_pool_size": .04}
@@ -42,13 +46,19 @@ COMMANDS = {
 }
 
 
+GAME = "Steam/steamapps/common/Deadlock/game"
+VIDEO_FILE = "Steam/userdata/1/1422450/local/cfg/video.txt"
+
+
 def make(folder, port=29000):
-    mod = folder / "game" / "citadel"
+    mod = folder / GAME / "citadel"
     (mod / "replays").mkdir(parents=True)
     (mod / "gameinfo.gi").write_bytes(GAMEINFO)
     (mod / "grimoire-performance.json").write_text('{"presetId":"eskay","version":"abc","contentHash":"old"}')
     (mod / "steam.inf").write_text("ClientVersion=6965\n")
     (mod / "replays" / "looklab_probe.dem").write_bytes(b"PBDEMS2 citadel_v6965 ")
+    (folder / VIDEO_FILE).parent.mkdir(parents=True)
+    (folder / VIDEO_FILE).write_bytes(VIDEO)
     (folder / "bin").mkdir()
     (folder / "port").write_text(str(port))
     names = {"python": sys.executable, "me": Path(__file__).resolve(), "folder": folder}
@@ -57,15 +67,18 @@ def make(folder, port=29000):
         path = folder / "bin" / name
         path.write_text("#!/bin/bash\n" + body.format(**names) + "\n")
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
-    return folder / "game"
+    return folder / GAME
 
 
 def play(folder, args):
     assert "-insecure" in args
     from looklab import vconsole
-    lines = (folder / "game/citadel/gameinfo.gi").read_text().split("\n")
+    lines = (folder / GAME / "citadel/gameinfo.gi").read_text().split("\n")
     active = {line.split()[0] for line in lines if line.strip() and not line.strip().startswith("//")}
     frame = 7.9 + sum(cost for name, cost in COSTS.items() if name not in active)
+    settings = folder / VIDEO_FILE
+    frame += 1.4 * (b'dlss_settings_mode"\t\t"4"' in settings.read_bytes())
+    settings.write_bytes(settings.read_bytes() + b"// written by the game\n")
     (folder / "playing").write_text(json.dumps(sorted(set(COSTS) - active)))
     values, at, step, moving, ran = {"fps_max": "240", "citadel_hud_visible": "true"}, 100, 7, True, 0
     speed = float(os.environ.get("PRETEND_RUN", "0.05"))

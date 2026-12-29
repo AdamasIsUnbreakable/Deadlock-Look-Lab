@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import pretend
-from looklab import clip, game, preset, replay, server, store, vconsole
+from looklab import clip, game, preset, replay, server, store, vconsole, video
 from looklab.lab import Lab, trial_name
 
 CONFIG = json.loads((pretend.ROOT / "settings.json").read_text())
@@ -30,9 +30,11 @@ class Case(unittest.TestCase):
         self.mod = self.install / "citadel"
         self.gameinfo, self.notes = self.mod / "gameinfo.gi", self.mod / "grimoire-performance.json"
         self.before = self.notes.read_bytes()
+        self.video = self.dir / pretend.VIDEO_FILE
 
     def same(self):
         self.assertEqual(self.gameinfo.read_bytes(), pretend.GAMEINFO)
+        self.assertEqual(self.video.read_bytes(), pretend.VIDEO)
 
 
 class Preset(unittest.TestCase):
@@ -204,6 +206,60 @@ class Game(unittest.TestCase):
         self.assertFalse(game.no_monitor(drm))
 
 
+class Video(Case):
+    FULL = {"r_citadel_dlss_settings_mode": "4", "mat_viewportscale": "1.0"}
+
+    def setUp(self):
+        super().setUp()
+        self.store = store.Store(self.mod, self.dir / "state", self.video)
+
+    def test_change(self):
+        new = video.change(pretend.VIDEO, {**self.FULL, "r_citadel_shadow_quality": "2.0", "missing": "1"})
+        self.assertEqual(new, pretend.VIDEO.replace(b'mode"\t\t"3"', b'mode"\t\t"4"').replace(b"0.670000", b"1.0"))
+        self.assertTrue(video.differs(pretend.VIDEO, self.FULL))
+        self.assertFalse(video.differs(new, self.FULL))
+        self.assertEqual(video.find(self.dir / "Steam"), self.video)
+
+    def test_a_power_cut_during_a_test(self):
+        with mock.patch.object(self.store, "restore"), self.store.swap(b"test", self.FULL):
+            self.assertEqual(self.store.video_baseline(), pretend.VIDEO)
+        self.video.write_bytes(b"the game wrote this")
+        self.assertTrue(store.Store(self.mod, self.dir / "state").restore())
+        self.same()
+
+    def test_save_and_undo(self):
+        looks = {"full": self.FULL, "shadows": {"r_citadel_shadow_quality": "3"}}
+        self.store.save(["a"], ["fog_enable"], looks)
+        self.assertEqual(self.store.saved(), ["full", "shadows", "a"])
+        self.assertEqual(self.store.video_baseline(), pretend.VIDEO)
+        # The game writes the file again, and someone changed the shadows in its menu
+        self.video.write_bytes(video.change(self.video.read_bytes(), {"r_citadel_shadow_quality": "1"}) + b"// newer\n")
+        self.assertEqual(self.store.saved(), ["full", "a"])
+        with self.store.swap(b"test", {"r_dlss_preset": "10"}):
+            now = video.read(self.video.read_bytes())
+            self.assertEqual((now["r_dlss_preset"], now["mat_viewportscale"], now["r_citadel_shadow_quality"]), ("10", "0.670000", "1"))
+        self.assertEqual(video.read(self.video.read_bytes())["mat_viewportscale"], "1.0")
+        self.store.save([], [], {})
+        self.assertEqual(self.video.read_bytes(), video.change(pretend.VIDEO, {"r_citadel_shadow_quality": "1"}) + b"// newer\n")
+        self.assertEqual((self.store.saved(), self.gameinfo.read_bytes()), ([], pretend.GAMEINFO))
+
+    def test_only_video_settings_leave_grimoire_alone(self):
+        self.notes.unlink()
+        self.store.save([], [], {"full": self.FULL})
+        self.assertEqual((self.store.saved(), self.gameinfo.read_bytes()), (["full"], pretend.GAMEINFO))
+        self.store.save([], [], {})
+        self.same()
+
+    def test_older_results_still_count(self):
+        lab = Lab(CONFIG, self.install, self.dir / "state")
+        older = self.dir / "state/results" / lab._key("")
+        older.mkdir(parents=True)
+        (older / "results.json").write_text('{"neon": {}}')
+        os.utime(self.video, (1, 1))
+        lab.recover()
+        self.assertEqual(lab.status()["results"], {"neon": {}})
+
+
 class Whole(Case):
     """The real code from the page down to the console, with the pretend game."""
 
@@ -284,6 +340,16 @@ class Whole(Case):
         self.assertEqual(self.call("/api/save", {"ids": ["fog"]})["saved"], ["fog"])
         self.assertEqual(self.call("/api/state")["results"], state["results"])
         self.assertEqual(self.call("/api/save", {"ids": []})["saved"], [])
+        self.same()
+
+    def test_video_settings(self):
+        self.call("/api/measure", {"scene": "neon", "trials": [["resolution"], ["resolution", "fog"]]})
+        state = self.wait()
+        self.assertEqual({k: r["ms"] for k, r in state["results"]["neon"].items()}, {"base": 7.9, "resolution": 9.3, "fog+resolution": 9.52})
+        self.same()
+        self.assertEqual(self.call("/api/save", {"ids": ["resolution", "fog"]})["saved"], ["resolution", "fog"])
+        self.assertEqual(self.call("/api/state")["results"], state["results"])
+        self.call("/api/save", {"ids": []})
         self.same()
 
     def test_a_test_counts_without_a_clip(self):
@@ -523,7 +589,7 @@ class Settings(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         for s in CONFIG["settings"]:
             self.assertRegex(s["id"], r"\A[a-z0-9]+\Z")
-            self.assertTrue(s["name"] and s["about"] and s["lines"])
+            self.assertTrue(s["name"] and s["about"] and (s.get("lines") or s.get("video")))
         self.assertEqual(trial_name(["b", "a"]), "a+b")
 
 

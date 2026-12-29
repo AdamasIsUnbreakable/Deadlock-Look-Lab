@@ -7,9 +7,25 @@ import re
 ENTRY = re.compile(r'^([ \t]*"(?:setting\.)?([\w.]+)"[ \t]+")([^"]*)(".*)$', re.M)
 
 
+FIRST_ACCOUNT = 76561197960265728  # Steam's long ids start here, and the folders in userdata count from it
+
+
+def account(steam):
+    """The folder name in userdata of the account Steam uses now, or None when it doesn't say."""
+    try:
+        text = (steam / "config/loginusers.vdf").read_text("utf-8", "replace")
+    except OSError:
+        return None
+    parts = re.split(r'^\s*"(\d{17})"\s*$', text, flags=re.M)
+    for long_id, about in zip(parts[1::2], parts[2::2]):
+        if re.search(r'^\s*"MostRecent"\s+"1"', about, re.M | re.I):
+            return str(int(long_id) - FIRST_ACCOUNT)
+    return None
+
+
 def find(steam):
-    """The video.txt of the Steam account that played last, or None."""
-    found = steam.glob("userdata/*/1422450/local/cfg/video.txt")
+    """The video.txt of the Steam account in use, or else the one written last. None when there is none."""
+    found = steam.glob(f"userdata/{account(steam) or '*'}/1422450/local/cfg/video.txt")
     return max(found, key=lambda path: path.stat().st_mtime, default=None)
 
 
@@ -17,13 +33,16 @@ def read(data):
     return {m[2]: m[3] for m in ENTRY.finditer(data.decode("latin-1"))}
 
 
-def same(a, b):
-    """0.67 and 0.670000 are the same, and so are 1 and true."""
-    words = {"true": "1", "false": "0"}
+def plain(value):
+    """One way to write each value: 0.67 and 0.670000 are the same, and so are 1 and true."""
     try:
-        return abs(float(words.get(a, a)) - float(words.get(b, b))) < 1e-4
-    except (TypeError, ValueError):
-        return a == b
+        return f"{float({'true': 1, 'false': 0}.get(value, value)):.4f}"
+    except ValueError:
+        return value
+
+
+def same(a, b):
+    return plain(a) == plain(b)
 
 
 def change(data, values):
@@ -40,4 +59,4 @@ def differs(data, values):
 
 def picture_settings(data):
     """Everything in the file that changes the picture, as one string. Results only count while this stays the same."""
-    return repr(sorted((k, v) for k, v in read(data).items() if k.startswith(("r_", "mat_", "defaultres"))))
+    return repr(sorted((k, plain(v)) for k, v in read(data).items() if k.startswith(("r_", "mat_", "defaultres"))))

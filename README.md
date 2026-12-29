@@ -36,15 +36,16 @@ the part that runs the game.
   folder). Those win over the same settings in gameinfo.gi. They are swapped and put back the same way.
 - A test swaps gameinfo.gi, opens Deadlock with `-insecure` (no matchmaking), pauses a replay, takes a picture, records
   a clip, runs Valve's benchmark 4 times and ignores the first run, which is always faster. Then it closes the game and puts
-  gameinfo.gi back. If the PC dies halfway, the next start puts it back. If something else changed gameinfo.gi in the
-  meantime (a game update, Grimoire), that newer file stays and the old one is kept next to the results.
+  gameinfo.gi and video.txt back. If the PC dies halfway, the next start puts them back. If something else changed
+  gameinfo.gi in the meantime (a game update, Grimoire), that newer file stays and the old one is kept next to the
+  results. video.txt always goes back whole, because the game writes it too.
 - A clip is recorded while the replay plays 4 times slower, before the benchmark. ffmpeg then speeds it up and gives it
   the average frame rate the benchmark measured, so recording can't change the numbers or the clip's frame rate. If
   recording fails, the test still counts and `results.json` says why under `clipProblem`.
 - Saving makes the same line changes for good and adds them to Grimoire's own notes (`grimoire-performance.json`), the
   way Grimoire records edits made by hand. Tried with Grimoire's own code: they survive applying the preset again and a
   game update that wipes gameinfo.gi.
-- Results are in `~/.local/share/looklab`. They count for one config, game version and replay, and start over when any
+- Results are in `~/.local/share/looklab`. They count for one config, set of video settings, game version and replay, and start over when any
   of those change. `console.log` there can hold player names, so don't share it.
 
 ## Good to know

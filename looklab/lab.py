@@ -71,13 +71,18 @@ class Lab:
         """Clean up after a test that was cut off. Only call this when no other Look Lab can be running."""
         try:
             self.recording.unlink(missing_ok=True)
-            if self.store.journal.exists():
-                game.stop_offline_clients()
+            if self.store.journal.exists() and game.stop_offline_clients():
+                game.wait_and_stop(15)  # it can write video.txt while it closes
             if self.store.restore():
                 self.message = "The last test was cut off. Your config is back to how it was."
-            self._keep_older_results()
+                if self.store.played_since:
+                    self.message += " If you changed video settings in Deadlock since then, change them again."
         except (PresetError, OSError, ValueError) as e:  # shown in the page, which still has to open
             self.message = str(e)
+        try:
+            self._keep_older_results()
+        except (OSError, ValueError):
+            pass  # no Deadlock, which the page says by itself
 
     def stop(self):
         """Cancel the running test and wait until the game is closed and the files are back."""
@@ -105,12 +110,12 @@ class Lab:
         return self.state / "results" / self._key(video.picture_settings(self.store.video_baseline()))
 
     def _keep_older_results(self):
-        """Look Lab didn't look at video.txt at first. Results from then still count if that file is older than they are."""
-        if not self.store.video or not self.replay():
+        """Look Lab didn't look at video.txt at first, so it can't know which settings results from then had.
+        They move to the settings of now, because losing them would be worse."""
+        if not self.store.video_baseline() or not self.replay():
             return
         older, newer = self.state / "results" / self._key(""), self.results_dir()
-        if (older / "results.json").exists() and not newer.exists() \
-                and self.store.video.stat().st_mtime < (older / "results.json").stat().st_mtime:
+        if (older / "results.json").exists() and not newer.exists():
             older.rename(newer)
 
     def _key(self, settings):
@@ -150,7 +155,7 @@ class Lab:
                 "problem": problem,
                 "settings": [{**{k: look.get(k, "") for k in ("id", "name", "about", "warn")},
                               "limited": self._limited(look, old, now)}
-                             for look in self.looks.values() if "lines" in look or self.store.video],
+                             for look in self.looks.values() if "lines" in look or now],
                 "scenes": found[1] if found else [],
                 "results": self.results() if found else {},
                 "resultsId": self.results_dir().name if found else "",
@@ -248,6 +253,7 @@ class Lab:
         folder = self.results_dir()
         folder.mkdir(parents=True, exist_ok=True)
         patched, _changed = lift(self.store.baseline(), self._lines(ids))
+        game.nothing_open()  # before any file is swapped, because an open Deadlock can write video.txt itself
         picture = f"{scene['id']}-{name}-{int(time.time())}.png"
         try:
             got = self._in_game(scene, patched, self._video(ids), folder / picture)

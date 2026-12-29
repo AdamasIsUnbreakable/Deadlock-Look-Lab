@@ -55,10 +55,14 @@ def no_monitor(drm=Path("/sys/class/drm")):
     return bool(states) and all(state == "disconnected" for state in states)
 
 
-def launch(cancel, log=None, timeout=240):
-    """Start Deadlock with -insecure through Steam and return a connected console."""
+def nothing_open():
     if running_apps():
         raise RuntimeError("A Steam game is open. Close it, then try again.")
+
+
+def launch(cancel, log=None, timeout=240):
+    """Start Deadlock with -insecure through Steam and return a connected console."""
+    nothing_open()
     if cancel.is_set():
         raise Cancelled
     subprocess.Popen(["steam", "-applaunch", APP_ID, *OPTIONS],

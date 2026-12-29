@@ -13,9 +13,9 @@ const TEXT = {
   clip: "Each side plays at the average frame rate it was measured at. Stutters don't show, and your monitor has to be fast enough to show the difference.",
   slowClip: "The recording missed frames, so this clip looks choppier than the game did. Go by the numbers.",
   marks: "To reach an FPS mark, the bar has to end before it.",
-  save: "Saving changes only the settings listed here. The rest of your Grimoire preset stays as it is.",
+  save: "Saving changes only the settings listed here. The rest of your Grimoire preset and video settings stays as it is.",
   changed: "You've changed this list since you last saved.",
-  savedNow: "Saved to Grimoire. It applies the next time you open Deadlock.",
-  undone: "The save was undone. Grimoire has your old settings again.",
+  savedNow: "Saved. It applies the next time you open Deadlock.",
+  undone: "The save was undone. Your old settings are back.",
   closed: "You can close this page. Open Deadlock normally to play.",
 };

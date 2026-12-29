@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import capture, clip, demo, game, replay
+from . import capture, clip, demo, game, replay, video
 from .preset import PresetError, digest, lift
 from .store import STATE, Store, write
 from .vconsole import Cancelled
@@ -61,7 +61,7 @@ class Gpu:
 class Lab:
     def __init__(self, config, install=INSTALL, state=STATE):
         self.config, self.mod, self.state = config, Path(install) / "citadel", Path(state)
-        self.store = Store(self.mod, self.state)
+        self.store = Store(self.mod, self.state, video.find(Path(install).parents[3]))
         self.recording = self.state / "recording.mkv"  # big, and gone again after every test
         self.looks = {s["id"]: s for s in config["settings"]}
         self.lock, self.cancel = threading.RLock(), threading.Event()
@@ -71,12 +71,18 @@ class Lab:
         """Clean up after a test that was cut off. Only call this when no other Look Lab can be running."""
         try:
             self.recording.unlink(missing_ok=True)
-            if self.store.journal.exists():
-                game.stop_offline_clients()
+            if self.store.journal.exists() and game.stop_offline_clients():
+                game.wait_and_stop(15)  # it can write video.txt while it closes
             if self.store.restore():
                 self.message = "The last test was cut off. Your config is back to how it was."
+                if self.store.played_since:
+                    self.message += " If you changed video settings in Deadlock since then, change them again."
         except (PresetError, OSError, ValueError) as e:  # shown in the page, which still has to open
             self.message = str(e)
+        try:
+            self._keep_older_results()
+        except (OSError, ValueError):
+            pass  # no Deadlock, which the page says by itself
 
     def stop(self):
         """Cancel the running test and wait until the game is closed and the files are back."""
@@ -100,11 +106,22 @@ class Lab:
         return None
 
     def results_dir(self):
-        """Results only count for the same config, game build and replay."""
+        """Results only count for the same config, video settings, game build and replay."""
+        return self.state / "results" / self._key(video.picture_settings(self.store.video_baseline()))
+
+    def _keep_older_results(self):
+        """Look Lab didn't look at video.txt at first, so it can't know which settings results from then had.
+        They move to the settings of now, because losing them would be worse."""
+        if not self.store.video_baseline() or not self.replay():
+            return
+        older, newer = self.state / "results" / self._key(""), self.results_dir()
+        if (older / "results.json").exists() and not newer.exists():
+            older.rename(newer)
+
+    def _key(self, settings):
         name, _scenes = self.replay()
         stamp = int((self.mod / "replays" / f"{name}.dem").stat().st_mtime)
-        key = digest(f"{digest(self.store.baseline())} {self.build()} {name} {stamp}".encode())[:16]
-        return self.state / "results" / key
+        return digest(f"{digest(self.store.baseline())} {self.build()} {name} {stamp}{settings}".encode())[:16]
 
     def results(self):
         return self._read_results(self.results_dir())
@@ -133,11 +150,12 @@ class Lab:
             if problem and problem["id"] == "install":
                 return {"problem": problem, "settings": [], "scenes": [], "results": {}, "saved": [], "job": None,
                         "message": self.message}
-            old, found = self.store.baseline(), self.replay()
+            old, now, found = self.store.baseline(), self.store.video_baseline(), self.replay()
             return {
                 "problem": problem,
                 "settings": [{**{k: look.get(k, "") for k in ("id", "name", "about", "warn")},
-                              "limited": bool(lift(old, look["lines"])[1])} for look in self.looks.values()],
+                              "limited": self._limited(look, old, now)}
+                             for look in self.looks.values() if "lines" in look or now],
                 "scenes": found[1] if found else [],
                 "results": self.results() if found else {},
                 "resultsId": self.results_dir().name if found else "",
@@ -147,6 +165,11 @@ class Lab:
                 "tooSmallMs": self.config["test"]["tooSmallMs"],
                 "fpsMarks": self.config["fpsMarks"],
             }
+
+    @staticmethod
+    def _limited(look, gameinfo, settings):
+        """Whether the old config holds this look back, in gameinfo.gi or in the video settings."""
+        return bool(lift(gameinfo, look.get("lines", []))[1]) or video.differs(settings, look.get("video", {}))
 
     # Jobs
 
@@ -209,13 +232,18 @@ class Lab:
             if game.APP_ID in game.running_apps():
                 raise PresetError("Close Deadlock first, then save.")
             ids = [i for i in self.looks if i in ids]
-            self.store.save(ids, self._lines(ids))
+            looks = {i: self.looks[i]["video"] for i in ids if "video" in self.looks[i]}
+            ids = [i for i in ids if i not in looks]
+            self.store.save(ids, self._lines(ids), looks)
 
     # One trial
 
     def _lines(self, ids):
         """The gameinfo.gi lines behind these looks."""
-        return [line for i in ids for line in self.looks[i]["lines"]]
+        return [line for i in ids for line in self.looks[i].get("lines", [])]
+
+    def _video(self, ids):
+        return {name: value for i in ids for name, value in self.looks[i].get("video", {}).items()}
 
     def _trial(self, scene, ids):
         problem = self.problem()  # again for every test: the firewall can be turned off halfway through a list
@@ -225,9 +253,10 @@ class Lab:
         folder = self.results_dir()
         folder.mkdir(parents=True, exist_ok=True)
         patched, _changed = lift(self.store.baseline(), self._lines(ids))
+        game.nothing_open()  # before any file is swapped, because an open Deadlock can write video.txt itself
         picture = f"{scene['id']}-{name}-{int(time.time())}.png"
         try:
-            got = self._in_game(scene, patched, folder / picture)
+            got = self._in_game(scene, patched, self._video(ids), folder / picture)
         finally:
             self.recording.unlink(missing_ok=True)
         results = self._read_results(folder)
@@ -235,8 +264,8 @@ class Lab:
                                                      "seconds": round(time.monotonic() - started)}
         write(folder / "results.json", json.dumps(results, indent=1).encode())
 
-    def _in_game(self, scene, patched, picture):
-        with self.store.swap(patched), (self.state / "console.log").open("w") as log:
+    def _in_game(self, scene, patched, values, picture):
+        with self.store.swap(patched, values), (self.state / "console.log").open("w") as log:
             self._step(step="Opening Deadlock")
             con, old = game.launch(self.cancel, log=log), {}
             try:

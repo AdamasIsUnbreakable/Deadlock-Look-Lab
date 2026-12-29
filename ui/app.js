@@ -1,7 +1,7 @@
 // Draws the pages from what the server says (`lab`) and what you picked here (`my`). Every change ends in draw().
 let lab = null;
 let lost = false;
-const my = { tab: "scene", scene: null, sel: null, kept: null, split: 50, zoom: false, big: false, still: matchMedia("(prefers-reduced-motion: reduce)").matches, sort: false, note: "", closed: false };
+const my = { tab: "scene", scene: null, sel: null, kept: null, split: 50, zoom: false, big: false, paused: false, sort: false, note: "", closed: false };
 
 const $ = (id) => document.getElementById(id);
 
@@ -145,7 +145,7 @@ const file = (name) => `/pictures/${lab.resultsId}/${name}`;
 const clips = new Map();
 let playing = [];
 const haveClips = (...sides) => sides.some(Boolean) && sides.every((r) => !r || r.clip);
-const showClips = (...sides) => !my.still && !lab.job && haveClips(...sides);
+const showClips = (...sides) => !lab.job && haveClips(...sides);
 
 const slowClip = (...sides) => sides.some((r) => r && r.clipFps < 970 / r.ms);
 
@@ -157,17 +157,35 @@ function clip(r) {
 
 function playTogether(videos) {
   for (const v of playing) if (!videos.includes(v)) v.pause();
-  if (videos.some((v) => !playing.includes(v))) for (const v of videos) { v.currentTime = 0; v.playbackRate = 1; }
+  if (videos.some((v) => !playing.includes(v))) {
+    my.paused = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    for (const v of videos) { v.currentTime = 0; v.playbackRate = 1; }
+  }
   playing = videos;
+}
+
+const pauseWord = () => my.paused ? "Play" : "Pause";
+function pause() {
+  my.paused = !my.paused;
+  if (my.paused) for (const v of playing) { v.pause(); v.currentTime = playing[0].currentTime; } // both on the same moment
+  $("pause").textContent = pauseWord();
+}
+// Space always pauses, also right after a click on another button. Enter still presses buttons.
+for (const type of ["keydown", "keyup"]) {
+  addEventListener(type, (e) => {
+    if (e.key !== " " || !$("pause")) return;
+    e.preventDefault();
+    if (type === "keydown" && !e.repeat) pause();
+  });
 }
 
 // Both sides wait for each other at the start, and the second one speeds up or slows down a little to stay level
 function keepLevel() {
-  const [a, b] = playing;
-  if (playing.some((v) => v.ended)) { // checked first, because Firefox never calls a video that ended ready
-    for (const v of playing) { v.pause(); v.currentTime = 0; }
-  } else if (a && playing.every((v) => v.readyState >= 3 && !v.seeking)) {
-    for (const v of playing) if (v.paused) v.play().catch(() => {});
+  const running = my.paused ? [] : playing, [a, b] = running;
+  if (running.some((v) => v.ended)) { // checked first, because Firefox never calls a video that ended ready
+    for (const v of running) { v.pause(); v.currentTime = 0; }
+  } else if (a && running.every((v) => v.readyState >= 3 && !v.seeking)) {
+    for (const v of running) if (v.paused) v.play().catch(() => {});
     if (b) {
       const behind = a.currentTime - b.currentTime;
       if (Math.abs(behind) > 0.5) b.currentTime = a.currentTime;
@@ -185,7 +203,6 @@ function picture(s, base, one) {
   const show = (r, word) => moving ? clip(r) : el("img", { src: file(r.picture), alt: `${s.name} ${word}`, draggable: false });
   if (base) box.append(el("div.side.off", {}, show(base, "off")));
   if (one) box.append(el("div.side.on", {}, show(one, "on")));
-  playTogether(moving ? [base, one].filter(Boolean).map(clip) : []);
   if (base && one) {
     box.append(el("div.divider", {}, el("span", {}, "Off"), el("span", {}, "On")), el("input.wipe", {
       type: "range", min: 0, max: 100, step: 0.1, value: my.split, "aria-label": `Slide between ${s.name} off and on`,
@@ -269,6 +286,7 @@ function row(s) {
 
 function comparePage() {
   const s = look(my.sel), base = result([]), one = result([s.id]), list = order(), c = cost(s.id);
+  playTogether(showClips(base, one) ? [base, one].filter(Boolean).map(clip) : []);
   const missing = lab.settings.filter((x) => x.limited && !cost(x.id));
   const side = (word, r) => el("div", {}, el("div.name", {}, `${s.name} ${word}`),
     el("div.number", {}, r ? ms(r.ms) : "Not measured"), el("div", {}, r ? fps(r.ms) : "\u00a0"));
@@ -276,7 +294,7 @@ function comparePage() {
     el("section.view", {},
       el("div.above.quiet", {}, el("span", {}, `Scene: ${lab.scenes.find((x) => x.id === my.scene)?.name ?? "none"}`),
         el("div.buttons", {},
-          haveClips(base, one) && button(".small", my.still ? "Play the clip" : "Stop the clip", () => { my.still = !my.still; draw(); }),
+          showClips(base, one) && button(".small.pause", pauseWord(), pause, { id: "pause", title: "Space" }),
           button(".small", my.zoom ? "Zoom out" : "Zoom in", () => { my.zoom = !my.zoom; draw(); }, { "aria-pressed": my.zoom }),
           button(".small", my.big ? "Show the list" : "Bigger picture", () => { my.big = !my.big; draw(); }, { "aria-pressed": my.big }))),
       el("div.sides", {}, side("off", base), side("on", one)),
@@ -314,7 +332,7 @@ function keptPage() {
     el("div.buttons", {},
       list.length > 1 && button(".outline", together ? "Measured together" : "Measure these together",
         () => { my.tab = "compare"; measure(my.kept); }, { disabled: !!together || blocked() }),
-      button(".main", "Save to Grimoire", () => save(my.kept, my.kept.length ? TEXT.savedNow : TEXT.undone), { disabled: !dirty() || !!lab.job }),
+      button(".main", "Save these settings", () => save(my.kept, my.kept.length ? TEXT.savedNow : TEXT.undone), { disabled: !dirty() || !!lab.job }),
       lab.saved.length > 0 && button(".outline", "Undo the save", () => save([], TEXT.undone), { disabled: !!lab.job })),
     el("p.quiet", {}, lab.saved.length && dirty() ? TEXT.changed : TEXT.save));
 }
@@ -322,7 +340,7 @@ function keptPage() {
 function finishPage() {
   const names = kept().map((s) => s.name).join(", ");
   return el("div.narrow", {}, el("h1", {}, "Save your changes first?"),
-    el("p", {}, names ? `You kept ${names}, and that isn't saved to Grimoire yet.` : "You removed everything you had saved. Saving puts your old settings back in Grimoire."),
+    el("p", {}, names ? `You kept ${names}, and that isn't saved yet.` : "You removed everything you had saved. Saving puts your old settings back."),
     el("div.buttons", {}, button(".main", "Save and finish", saveAndClose), button(".outline", "Finish without saving", close),
       button(".outline", "Keep testing", () => go("compare"))));
 }
@@ -330,7 +348,7 @@ function finishPage() {
 function donePage() {
   const names = lab.settings.filter((s) => lab.saved.includes(s.id)).map((s) => s.name).join(", ");
   return el("div.narrow", {}, el("h1", {}, "All done"),
-    el("p", {}, names ? `Saved in Grimoire: ${names}.` : "Your config is the same as before. No new settings are saved."), el("p", {}, TEXT.closed));
+    el("p", {}, names ? `Saved: ${names}.` : "Your config is the same as before. No new settings are saved."), el("p", {}, TEXT.closed));
 }
 
 // Frame

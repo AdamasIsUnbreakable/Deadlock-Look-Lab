@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import pretend
-from looklab import clip, game, preset, replay, server, store, vconsole
+from looklab import clip, game, preset, replay, server, store, vconsole, video
 from looklab.lab import Lab, trial_name
 
 CONFIG = json.loads((pretend.ROOT / "settings.json").read_text())
@@ -30,9 +30,11 @@ class Case(unittest.TestCase):
         self.mod = self.install / "citadel"
         self.gameinfo, self.notes = self.mod / "gameinfo.gi", self.mod / "grimoire-performance.json"
         self.before = self.notes.read_bytes()
+        self.video = self.dir / pretend.VIDEO_FILE
 
     def same(self):
         self.assertEqual(self.gameinfo.read_bytes(), pretend.GAMEINFO)
+        self.assertEqual(self.video.read_bytes(), pretend.VIDEO)
 
 
 class Preset(unittest.TestCase):
@@ -204,6 +206,174 @@ class Game(unittest.TestCase):
         self.assertFalse(game.no_monitor(drm))
 
 
+class Video(Case):
+    FULL = {"r_citadel_dlss_settings_mode": "4", "mat_viewportscale": "1.0"}
+
+    def setUp(self):
+        super().setUp()
+        self.store = store.Store(self.mod, self.dir / "state", self.video)
+
+    def test_change(self):
+        new = video.change(pretend.VIDEO, {**self.FULL, "r_citadel_shadow_quality": "2.0", "missing": "1"})
+        self.assertEqual(new, pretend.VIDEO.replace(b'mode"\t\t"3"', b'mode"\t\t"4"').replace(b"0.670000", b"1.0"))
+        self.assertTrue(video.differs(pretend.VIDEO, self.FULL))
+        self.assertFalse(video.differs(new, self.FULL))
+        self.assertEqual(video.find(self.dir / "Steam"), self.video)
+
+    def test_a_power_cut_during_a_test(self):
+        with mock.patch.object(self.store, "restore"), self.store.swap(b"test", self.FULL):
+            self.assertEqual(self.store.video_baseline(), pretend.VIDEO)
+        self.video.write_bytes(b"the game wrote this")
+        self.assertTrue(store.Store(self.mod, self.dir / "state").restore())
+        self.same()
+
+    def test_save_and_undo(self):
+        looks = {"full": self.FULL, "shadows": {"r_citadel_shadow_quality": "3"}}
+        self.store.save(["a"], ["fog_enable"], looks)
+        self.assertEqual(self.store.saved(), ["full", "shadows", "a"])
+        self.assertEqual(self.store.video_baseline(), pretend.VIDEO)
+        # The game writes the file again, and someone changed the shadows in its menu
+        self.video.write_bytes(video.change(self.video.read_bytes(), {"r_citadel_shadow_quality": "1"}) + b"// newer\n")
+        self.assertEqual(self.store.saved(), ["full", "a"])
+        with self.store.swap(b"test", {"r_dlss_preset": "10"}):
+            now = video.read(self.video.read_bytes())
+            self.assertEqual((now["r_dlss_preset"], now["mat_viewportscale"], now["r_citadel_shadow_quality"]), ("10", "0.670000", "1"))
+        self.assertEqual(video.read(self.video.read_bytes())["mat_viewportscale"], "1.0")
+        self.store.save([], [], {})
+        self.assertEqual(self.video.read_bytes(), video.change(pretend.VIDEO, {"r_citadel_shadow_quality": "1"}) + b"// newer\n")
+        self.assertEqual((self.store.saved(), self.gameinfo.read_bytes()), ([], pretend.GAMEINFO))
+
+    def test_only_video_settings_leave_grimoire_alone(self):
+        self.notes.unlink()
+        self.store.save([], [], {"full": self.FULL})
+        self.assertEqual((self.store.saved(), self.gameinfo.read_bytes()), (["full"], pretend.GAMEINFO))
+        self.store.save([], [], {})
+        self.same()
+
+    def cut_off(self, values):
+        with mock.patch.object(self.store, "restore"), self.store.swap(b"test", values):
+            pass
+
+    def test_one_damaged_backup_does_not_keep_the_other_file(self):
+        for name, back in (("video.backup", lambda: self.gameinfo.read_bytes() == pretend.GAMEINFO),
+                           ("gameinfo.backup", lambda: self.video.read_bytes() == pretend.VIDEO)):
+            with self.subTest(name):
+                self.cut_off(self.FULL)
+                good = (self.dir / "state" / name).read_bytes()
+                (self.dir / "state" / name).write_bytes(b"damaged")
+                self.assertRaisesRegex(preset.PresetError, "damaged", self.store.restore)
+                self.assertTrue(back())
+                (self.dir / "state" / name).write_bytes(good)
+                self.assertTrue(self.store.restore())
+                self.same()
+                self.assertFalse(self.store.journal.exists())
+
+    def test_deadlock_still_open_after_a_test(self):
+        """It writes the test's settings again when it closes, so the backup has to stay in use until then."""
+        with mock.patch.object(game, "running_apps", return_value={game.APP_ID}):
+            with self.assertRaisesRegex(preset.PresetError, "still open"), self.store.swap(b"test", self.FULL):
+                swapped = self.video.read_bytes()
+            self.same()
+            self.assertEqual(self.store.video_baseline(), pretend.VIDEO)
+        self.video.write_bytes(swapped)
+        self.gameinfo.write_bytes(pretend.GAMEINFO + b"// Grimoire\r\n")  # already back, so this is not from the test
+        self.assertEqual(self.store.baseline(), self.gameinfo.read_bytes())
+        self.assertTrue(store.Store(self.mod, self.dir / "state", self.video).restore())
+        self.assertEqual(self.video.read_bytes(), pretend.VIDEO)
+        self.assertTrue(self.gameinfo.read_bytes().endswith(b"// Grimoire\r\n"))
+
+    def test_a_failed_or_cut_off_save_changes_nothing(self):
+        """Also when the game wrote video.txt again before Look Lab could clean up."""
+        real = store.write
+        shadows = {"shadows": {"r_citadel_shadow_quality": "3"}}
+        for start in ({}, shadows):
+            for played in (False, True):
+                for stop in range(1, 12):
+                    self.store.save(["a"] if start else [], ["r_ssao"] if start else [], start)
+                    before, count = (self.video.read_bytes(), self.gameinfo.read_bytes(), self.store.saved()), 0
+
+                    def failing(path, data):
+                        nonlocal count
+                        count += 1
+                        if count >= stop:
+                            raise OSError("power cut")
+                        real(path, data)
+                    with self.subTest(start=start, played=played, stop=stop):
+                        with mock.patch.object(store, "write", failing), mock.patch.object(store, "remove", side_effect=OSError):
+                            self.assertRaises(OSError, self.store.save, ["b"], ["fog_enable"], {"full": self.FULL})
+                        if played:
+                            self.video.write_bytes(self.video.read_bytes() + b"// played\n")
+                        self.store = store.Store(self.mod, self.dir / "state", self.video)
+                        self.store.restore()
+                        self.assertEqual((video.read(self.video.read_bytes()), self.gameinfo.read_bytes(), self.store.saved()),
+                                         (video.read(before[0]), *before[1:]))
+                        self.store.save([], [], {})
+                        self.assertEqual(video.read(self.video.read_bytes()), video.read(pretend.VIDEO))
+
+    def test_saves_from_before_there_were_video_settings(self):
+        store.Store(self.mod, self.dir / "state").save(["fog"], ["fog_enable"])
+        saved = self.gameinfo.read_bytes()
+        self.assertEqual(self.store.saved(), ["fog"])
+        self.notes.write_text(self.notes.read_text() + " ")  # Grimoire's notes have no part in a video setting
+        self.store.save(["fog"], ["fog_enable"], {"full": self.FULL})
+        self.assertEqual((self.store.saved(), self.gameinfo.read_bytes()), (["full", "fog"], saved))
+        self.notes.write_text(self.notes.read_text()[:-1])
+        self.store.save([], [], {})
+        self.same()
+        self.assertEqual(self.notes.read_bytes(), self.before)
+
+    def test_the_account_steam_uses(self):
+        other = self.dir / pretend.VIDEO_FILE.replace("userdata/1/", "userdata/2/")
+        other.parent.mkdir(parents=True)
+        other.write_bytes(pretend.VIDEO)
+        os.utime(self.video, (1, 1))
+        users = self.dir / "Steam/config/loginusers.vdf"
+        users.parent.mkdir()
+        for current, want in ((0, self.video), (1, other)):
+            users.write_text('"users"\n{\n' + "".join(
+                f'\t"{video.FIRST_ACCOUNT + n + 1}"\n\t{{\n\t\t"PersonaName"\t\t"a}}b"\n\t\t"MostRecent"\t\t"{int(n == current)}"\n\t}}\n'
+                for n in (0, 1)) + "}\n")
+            self.assertEqual(video.find(self.dir / "Steam"), want)
+        self.store.save([], [], {"full": self.FULL})
+        self.video, first = other, self.video
+        self.assertEqual(store.Store(self.mod, self.dir / "state", other).saved(), [])  # saved in the first one only
+        self.video = first
+        self.store.save([], [], {})
+        self.same()
+
+    def test_no_video_settings(self):
+        lab = Lab(CONFIG, self.install, self.dir / "state")
+        self.video.unlink()
+        self.assertNotIn("resolution", [s["id"] for s in lab.status()["settings"]])
+        with lab.store.swap(b"test"):
+            pass
+        self.assertFalse(self.video.exists())
+        for go in (lambda: lab.store.swap(b"test", self.FULL).__enter__(), lambda: lab.store.save([], [], {"full": self.FULL})):
+            self.assertRaisesRegex(preset.PresetError, "weren't found", go)
+
+    def test_same_settings_written_differently(self):
+        self.assertEqual(video.picture_settings(pretend.VIDEO), video.picture_settings(pretend.VIDEO.replace(b"0.670000", b"0.67")))
+
+    def test_says_when_the_game_was_played_after_a_cut_off_test(self):
+        for played in (False, True):
+            self.cut_off(self.FULL)
+            if played:
+                self.video.write_bytes(self.video.read_bytes() + b"// played\n")
+            lab = Lab(CONFIG, self.install, self.dir / "state")
+            lab.recover()
+            self.assertEqual("change them again" in lab.message, played)
+            self.assertIn("back to how it was", lab.message)
+            self.same()
+
+    def test_older_results_still_count(self):
+        lab = Lab(CONFIG, self.install, self.dir / "state")
+        older = self.dir / "state/results" / lab._key("")
+        older.mkdir(parents=True)
+        (older / "results.json").write_text('{"neon": {}}')
+        lab.recover()  # video.txt is newer than the results, because the game writes it every time
+        self.assertEqual(lab.status()["results"], {"neon": {}})
+
+
 class Whole(Case):
     """The real code from the page down to the console, with the pretend game."""
 
@@ -284,6 +454,16 @@ class Whole(Case):
         self.assertEqual(self.call("/api/save", {"ids": ["fog"]})["saved"], ["fog"])
         self.assertEqual(self.call("/api/state")["results"], state["results"])
         self.assertEqual(self.call("/api/save", {"ids": []})["saved"], [])
+        self.same()
+
+    def test_video_settings(self):
+        self.call("/api/measure", {"scene": "neon", "trials": [["resolution"], ["resolution", "fog"]]})
+        state = self.wait()
+        self.assertEqual({k: r["ms"] for k, r in state["results"]["neon"].items()}, {"base": 7.9, "resolution": 9.3, "fog+resolution": 9.52})
+        self.same()
+        self.assertEqual(self.call("/api/save", {"ids": ["resolution", "fog"]})["saved"], ["resolution", "fog"])
+        self.assertEqual(self.call("/api/state")["results"], state["results"])
+        self.call("/api/save", {"ids": []})
         self.same()
 
     def test_a_test_counts_without_a_clip(self):
@@ -523,7 +703,7 @@ class Settings(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         for s in CONFIG["settings"]:
             self.assertRegex(s["id"], r"\A[a-z0-9]+\Z")
-            self.assertTrue(s["name"] and s["about"] and s["lines"])
+            self.assertTrue(s["name"] and s["about"] and (s.get("lines") or s.get("video")))
         self.assertEqual(trial_name(["b", "a"]), "a+b")
 
 

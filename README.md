@@ -20,6 +20,7 @@ ImageMagick, ffmpeg and zstd. There are no Python packages to install.
 | How long the clips are and how sharp | `clip` in `settings.json` |
 | How a clip is recorded | `looklab/clip.py` |
 | What one test does in the game | `looklab/lab.py`, from `_trial` down |
+| How Deadlock's video settings are changed | `looklab/video.py` |
 | How gameinfo.gi and Grimoire's notes are changed | `looklab/preset.py` (reading), `looklab/store.py` (writing) |
 
 `python3 tests/pretend.py page` opens the whole tool with a pretend Deadlock, to work on the page without the game.
@@ -31,17 +32,20 @@ the part that runs the game.
 ## How it works
 
 - Every setting in `settings.json` lists lines of gameinfo.gi. Turning it on undoes Grimoire's change to those lines.
+- A setting can also have a `video` part: values for Deadlock's own video settings (`video.txt` in Steam's userdata
+  folder). Those win over the same settings in gameinfo.gi. They are swapped and put back the same way.
 - A test swaps gameinfo.gi, opens Deadlock with `-insecure` (no matchmaking), pauses a replay, takes a picture, records
   a clip, runs Valve's benchmark 4 times and ignores the first run, which is always faster. Then it closes the game and puts
-  gameinfo.gi back. If the PC dies halfway, the next start puts it back. If something else changed gameinfo.gi in the
-  meantime (a game update, Grimoire), that newer file stays and the old one is kept next to the results.
+  gameinfo.gi and video.txt back. If the PC dies halfway, the next start puts them back. If something else changed
+  gameinfo.gi in the meantime (a game update, Grimoire), that newer file stays and the old one is kept next to the
+  results. video.txt always goes back whole, because the game writes it too.
 - A clip is recorded while the replay plays 4 times slower, before the benchmark. ffmpeg then speeds it up and gives it
   the average frame rate the benchmark measured, so recording can't change the numbers or the clip's frame rate. If
   recording fails, the test still counts and `results.json` says why under `clipProblem`.
 - Saving makes the same line changes for good and adds them to Grimoire's own notes (`grimoire-performance.json`), the
   way Grimoire records edits made by hand. Tried with Grimoire's own code: they survive applying the preset again and a
   game update that wipes gameinfo.gi.
-- Results are in `~/.local/share/looklab`. They count for one config, game version and replay, and start over when any
+- Results are in `~/.local/share/looklab`. They count for one config, set of video settings, game version and replay, and start over when any
   of those change. `console.log` there can hold player names, so don't share it.
 
 ## Good to know
@@ -50,6 +54,7 @@ the part that runs the game.
   test when ufw is off. It can't check ufw's rules. Other programs on this PC can still connect.
 - The game doesn't say whether it used a setting. If a setting costs nothing and changes nothing in the picture, the
   game may be ignoring it.
+- Because clips are recorded in slow motion, upscalers and motion blur look cleaner in them than in a real match.
 - Pictures and clips can show player names and IDs above heads and a match number, so look at them before you share them.
 - When the game updates, the replay stops working. Look Lab then offers to download a new public match replay.
 

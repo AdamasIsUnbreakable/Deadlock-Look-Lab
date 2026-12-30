@@ -94,3 +94,35 @@ test("failed save refreshes ownership and keeps the page open", async () => {
   assert.equal(run("my.note"), "changed");
   assert.ok(!run("my.closed"));
 });
+
+function keptPair() {
+  const run = page();
+  run(`lab.settings.push({id:"grass", name:"Grass", limited:true});
+       my.kept.push("grass");
+       lab.results.neon = {base:{ms:8}, fog:{ms:3, baseline:{ms:8}}, grass:{ms:4, baseline:{ms:8}}};`);
+  return run;
+}
+
+test("Kept prompts for a joint test when separate costs imply an impossible frame time", () => {
+  const run = keptPair();
+  for (const grass of [4, 5, Number.MAX_VALUE]) { // negative, zero, overflow during rounding
+    run(`lab.results.neon.grass.ms = ${grass}`);
+    const output = run("JSON.stringify(keptPage())");
+    assert.equal(output.match(/FPS/g).length, 1);
+    assert.match(output, /Not measured/);
+    assert.match(output, /Measure these together to get a frame time/);
+    assert.doesNotMatch(output, /estimated from individual tests/);
+  }
+});
+
+test("Kept shows a positive estimate and prefers a joint measurement over separate costs", () => {
+  const run = keptPair();
+  run("lab.results.neon.grass.ms = 7");
+  const estimate = run("JSON.stringify(keptPage())");
+  assert.match(estimate, /2\.0 ms/);
+  assert.match(estimate, /500 FPS, estimated from individual tests/);
+  run('lab.results.neon.grass.ms = 4; lab.results.neon["fog+grass"] = {ms:5, baseline:{ms:8}}');
+  const measured = run("JSON.stringify(keptPage())");
+  assert.match(measured, /5\.0 ms/);
+  assert.match(measured, /200 FPS, measured together/);
+});

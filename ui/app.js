@@ -357,7 +357,13 @@ function keptPage() {
   const list = kept(), together = list.length ? result(my.kept) : null;
   const base = together?.baseline ?? result([]);
   const unknown = list.filter((s) => cost(s.id)?.ms == null);
-  const total = together?.ms ?? (base && !unknown.length ? base.ms + list.reduce((n, s) => n + cost(s.id).ms, 0) : null);
+  let total = together?.ms;
+  if (total == null && base && !unknown.length) {
+    const estimate = base.ms + list.reduce((n, s) => n + cost(s.id).ms, 0);
+    if (Number.isFinite(estimate) && estimate > 0) total = estimate;
+  }
+  const missing = unknown.length ? `${unknown.map((s) => s.name).join(", ")} not measured in this scene`
+    : "Measure these together to get a frame time.";
   const how = list.length < 2 ? "" : together?.ms ? "measured together" : "estimated from individual tests";
   return el("div.narrow", {},
     el("h1", {}, !list.length ? "You haven't kept anything yet" : `You kept ${list.length} setting${list.length > 1 ? "s" : ""}`),
@@ -365,7 +371,7 @@ function keptPage() {
     base && list.length > 0 && el("div.totals", {},
       el("div", {}, "Your old config", el("div.number", {}, ms(base.ms)), fps(base.ms)),
       el("div", {}, "With what you kept", el("div.number", {}, total ? ms(total) : "Not measured"),
-        total ? [fps(total), how].filter(Boolean).join(", ") : `${unknown.map((s) => s.name).join(", ")} not measured in this scene`)),
+        total ? [fps(total), how].filter(Boolean).join(", ") : missing)),
     list.map((s) => el("div.keptrow", {}, el("strong", {}, s.name, s.warn && el("small", {}, s.warn)), el("span", {}, short(s)),
       button(".small", "Remove", () => drop(s.id), { disabled: !!lab.job }))),
     el("div.buttons", {},

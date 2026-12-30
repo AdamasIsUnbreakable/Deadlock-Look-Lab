@@ -48,9 +48,9 @@ the part that runs the game.
   a clip and runs Valve's benchmark twice. Without a clip the first run is faster, so then it runs once more and the first
   one doesn't count. When the two differ by more than `runsApartMs` in `settings.json`, it runs once more and counts the
   two that are closest. If those are too far apart as well, the result gets `disturbed` and the page offers to measure
-  again. Then it closes the game and puts gameinfo.gi and video.txt back. If the PC dies halfway, the next start puts them back. If something else changed
-  gameinfo.gi in the meantime (a game update, Grimoire), that newer file stays and the old one is kept next to the
-  results. video.txt always goes back whole, because the game writes it too.
+  again. Then it closes the game and puts gameinfo.gi and video.txt back. If the PC dies halfway, the next start puts
+  them back. If something else changed gameinfo.gi in the meantime (a game update, Grimoire), that newer file stays and
+  the old one is kept next to the results. video.txt always goes back whole, because the game writes it too.
 - Measuring all settings starts with a fresh test of the old config and one of all of them together. If the group costs
   less than `tooSmallMs` in `settings.json`, each setting only gets a picture and a clip, at the frame rate of the group.
   A setting that makes the game faster could then hide one that makes it slower. "Measure it alone" shows its own cost.

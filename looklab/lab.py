@@ -419,23 +419,27 @@ class Lab:
             return {}, timing
         # The first run is up to 8% faster when no clip was recorded before it, so then there is one more, and it doesn't count
         skip = int("problem" in timing)
-        runs, count, limit = [], test["runs"] + skip, test["runsApartMs"]
+        runs, planned = [], test["runs"] + skip
+
+        def benchmark():
+            if runs:
+                con.sleep(3)
+            self._step(step=f"Measuring, run {len(runs) + 1} of {max(planned, len(runs) + 1)}")
+            con.ask("citadel_hud_visible 1", settle=0.2)  # the same in every run, and like a real match
+            run = demo.benchmark(con, name, tick, tick + test["ticks"])
+            if not run:
+                raise RuntimeError("Deadlock's benchmark gave no answer. Try again.")
+            runs.append(run)
+
         with Gpu() as gpu:
-            while len(runs) < count:
-                if runs:
-                    con.sleep(3)
-                self._step(step=f"Measuring, run {len(runs) + 1} of {count}")
-                con.ask("citadel_hud_visible 1", settle=0.2)  # the same in every run, and like a real match
-                run = demo.benchmark(con, name, tick, tick + test["ticks"])
-                if not run:
-                    raise RuntimeError("Deadlock's benchmark gave no answer. Try again.")
-                runs.append(run)
-                if len(runs) == count:
-                    kept, apart = closest(runs[skip:], test["runs"])
-                    if apart > limit and len(runs) == test["runs"] + skip:
-                        count += 1  # something else kept the PC busy, so run once more and leave the odd one out
+            for _ in range(planned):
+                benchmark()
+            kept, apart = closest(runs[skip:], test["runs"])
+            if apart > test["runsApartMs"]:  # something else kept the PC busy, so run once more and leave the odd one out
+                benchmark()
+                kept, apart = closest(runs[skip:], test["runs"])
         got = {k: round(sum(r[k] for r in kept) / len(kept), 3) for k in ("ms", "p95_ms")}
-        if apart > limit:
+        if apart > test["runsApartMs"]:
             got["disturbed"] = True
         return {**got, "runs": [r["ms"] for r in runs], "p95_runs": [r["p95_ms"] for r in runs], **gpu.result()}, timing
 

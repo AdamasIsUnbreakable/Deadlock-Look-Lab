@@ -58,3 +58,39 @@ test("a failed catalog request waits for explicit retry, even when redrawn", asy
   run("allPage().children[1].onclick()");
   assert.equal(run("calls"), 2);
 });
+
+test("speedups keep their sign and use the absolute noise threshold", () => {
+  const run = page();
+  run('lab.fpsMarks=[60]; lab.results.neon.fog = {baseline:{ms:8}, ms:7, p95_ms:9}');
+  assert.equal(run('cost("fog").ms'), -1);
+  assert.match(run("JSON.stringify(timeBar(lab.settings[0]))"), /Combined frame time/);
+  assert.equal(run('cost("fog").tiny'), false);
+  assert.match(run("costLine(lab.settings[0])"), /saves about 1.0 ms/i);
+  assert.match(run("short(lab.settings[0])"), /-1.0 ms/);
+  run('lab.results.neon.fog.ms = 7.8');
+  assert.equal(run('cost("fog").tiny'), false);
+  run('lab.results.neon.fog.ms = 7.81');
+  assert.equal(run('cost("fog").tiny'), true);
+});
+
+test("refresh resets stale pending changes when another window saves", () => {
+  const run = page();
+  run('lab.saveVersion="a"; lab.scenes=[]; take({...lab, saveVersion:"b", saved:["grass"]})');
+  assert.equal(run("JSON.stringify(my.kept)"), '["grass"]');
+});
+
+test("failed save refreshes ownership and keeps the page open", async () => {
+  const run = page();
+  run(`lab.saveVersion="old"; lab.scenes=[]; draw=()=>{};
+       let requested=[];
+       call=async (path, body)=>{
+         requested.push([path,body?.saveVersion]);
+         if (path==="/api/save") throw Error("changed");
+         return {...lab, saved:["fog"], saveVersion:"new"};
+       };`);
+  await run("saveAndClose()");
+  assert.equal(run("JSON.stringify(requested)"), '[["/api/save","old"],["/api/state",null]]');
+  assert.equal(run("lab.saveVersion"), "new");
+  assert.equal(run("my.note"), "changed");
+  assert.ok(!run("my.closed"));
+});

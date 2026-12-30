@@ -3,6 +3,7 @@
 They win over the same settings in gameinfo.gi, so a look that Grimoire's preset can't change may work from here.
 """
 import re
+from decimal import Decimal, InvalidOperation
 
 ENTRY = re.compile(r'^([ \t]*"(setting\.)?([\w.]+)"[ \t]+")([^"]*)(".*)$', re.M)
 
@@ -37,12 +38,28 @@ def read(data, menu_only=False):
     return {m[3]: m[4] for m in ENTRY.finditer(data.decode("latin-1")) if m[2] or not menu_only}
 
 
-def plain(value):
-    """One way to write each value: 0.67 and 0.670000 are the same, and so are 1 and true."""
+def legacy_plain(value):
+    """Only for locating old results that used rounded keys."""
     try:
         return f"{float({'true': 1, 'false': 0}.get(value, value)):.4f}"
     except ValueError:
         return value
+
+
+def plain(value):
+    """Exact decimal identity, including Boolean aliases. Ignore insignificant zeroes."""
+    try:
+        n = Decimal({"true": "1", "false": "0"}.get(value, value))
+    except InvalidOperation:
+        return value
+    if not n.is_finite():
+        return value
+    if not n:
+        return "0"
+    # Decimal.normalize() would round long inputs to the active context.
+    sign, digits, exponent = n.as_tuple()
+    significant = "".join(map(str, digits)).rstrip("0")
+    return ("-" if sign else "") + significant + "e" + str(exponent + len(digits) - len(significant))
 
 
 def same(a, b):
@@ -61,9 +78,9 @@ def differs(data, values):
     return any(name in now and not same(now[name], value) for name, value in values.items())
 
 
-def picture_settings(data):
+def picture_settings(data, normalize=plain):
     """Everything in the file that changes the picture, as one string. Results only count while this stays the same."""
-    return repr(sorted((k, plain(v)) for k, v in read(data).items() if k.startswith(("r_", "mat_", "defaultres"))))
+    return repr(sorted((k, normalize(v)) for k, v in read(data).items() if k.startswith(("r_", "mat_", "defaultres"))))
 
 
 def require(data, values):

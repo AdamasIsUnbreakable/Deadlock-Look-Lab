@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import game, video
-from .preset import PresetError, change, digest, preset_id, remember
+from .preset import PresetError, change, digest, entries, preset_id, remember
 
 STATE = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "looklab"
 
@@ -59,6 +59,7 @@ class Store:
     def __init__(self, mod, state=STATE, video_file=None, steam=None):
         self.steam = steam
         self.video = video_file
+        self.account = video_file.parts[-5] if video_file else (video.account(steam) if steam else None)
         self.required_video = {}
         # Each Steam account has its own video.txt, so its own record too. The path is .../userdata/<account>/1422450/local/cfg/
         self.video_record = Path(state) / f"saved-video-{video_file.parts[-5] if video_file else 'none'}.json"
@@ -68,7 +69,9 @@ class Store:
         self.saving = self.state / "saving.json"
 
     def check_account(self):
-        if self.steam is not None and video.find(self.steam) != self.video:
+        if self.steam is None:
+            return
+        if video.find(self.steam) != self.video or (not self.video and video.account(self.steam) != self.account):
             raise PresetError("Steam account or video settings changed. Reopen Look Lab before testing or saving.")
 
     # One test
@@ -193,6 +196,21 @@ class Store:
         """gameinfo.gi, or during a test the one that goes back afterwards."""
         return (self.state / "gameinfo.backup" if "path" in self._swapped() else self.gameinfo).read_bytes()
 
+    def save_version(self):
+        """Snapshot the inputs to an edit, including account-specific ownership."""
+        parts = (self._current(), self._current_video(), read(self.sidecar), read(self.record), read(self.video_record))
+        return digest(json.dumps([self.account, str(self.video), *(digest(b) if b is not None else None for b in parts)]).encode())
+
+    def check_version(self, expected):
+        if expected != self.save_version():
+            raise PresetError("Settings changed since this page loaded. Review the refreshed settings before saving.")
+
+    def matches_saved(self, look):
+        """Legacy IDs may include losing choices. Check the key the save actually wrote."""
+        intended, _ = change(self.baseline(), look.get("lines", []), look.get("set", {}))
+        key = look["key"]
+        return entries(intended).get(key) == entries(self._current()).get(key)
+
     def _record(self):
         """What the last save did, or None when there is none or the file has changed since."""
         try:
@@ -222,13 +240,15 @@ class Store:
         have = video.read(now)
         looks, old = {}, {}
         for i, values in record["looks"].items():
-            owned = {k: v for k, v in values.items() if k in have and video.same(have[k], v)}
-            old.update({k: record["old"][k] for k in owned if k in record["old"]})
-            # A partial look is undoable, but keeping it would reapply the user's edits.
-            if owned and owned == values:
-                looks[i] = owned
-        # Companion values may have been supplied by a separate pick. Once
-        # that pick changes, never expand a surviving fragment back to a full look.
+            # Unchanged companions constrain validity but never belong to undo.
+            required = record.get("required", {}).get(i, values)
+            owned = {k: v for k, v in values.items() if k in have and video.same(have[k], v)
+                     and k in record["old"] and not video.same(record["old"][k], v)}
+            old.update({k: record["old"][k] for k in owned})
+            if owned and all(k in have and video.same(have[k], v) for k, v in required.items()):
+                looks[i] = required
+        # Older records might omit companion defaults that were overridden by
+        # another pick. Do not expand these fragments after the other pick changes.
         covered = {k for values in looks.values() for k in values}
         complete = {i: v for i, v in looks.items() if self.required_video.get(i, set()) <= covered}
         return {"looks": complete, "old": old}
@@ -250,10 +270,15 @@ class Store:
         before = self.video_baseline()
         old, values = video.read(before), {k: v for look in looks.values() for k, v in look.items()}
         video.require(before, values)
-        # Remember only effective assignments.
-        looks = {i: {k: v for k, v in look.items() if values[k] == v} for i, look in looks.items()}
-        looks = {i: v for i, v in looks.items() if v}
-        record = json.dumps({"looks": looks, "old": {k: old[k] for k in values if k in old}}).encode() if looks else None
+        changed = {k for k, v in values.items() if not video.same(old[k], v)}
+        if looks and not changed:
+            raise PresetError("These settings would not change video.txt.")
+        # Retain companion constraints separately from the keys we own.
+        owned = {i: {k: v for k, v in look.items() if k in changed and values[k] == v} for i, look in looks.items()}
+        owned = {i: v for i, v in owned.items() if v}
+        required = {i: {k: values[k] for k in looks[i]} for i in owned}
+        record = json.dumps({"looks": owned, "required": required,
+                             "old": {k: old[k] for k in changed}}).encode() if owned else None
         return {self.video_record: record, self.video: video.change(before, values)}
 
     def _before(self):
@@ -265,7 +290,7 @@ class Store:
         """The old config: gameinfo.gi as it was before anything Look Lab saved."""
         return self._before()[0]
 
-    def save(self, ids, names, looks=None, values=None):
+    def save(self, ids, names, looks=None, values=None, expected=None):
         """Make the saved looks exactly `ids` (in gameinfo.gi: `names` without the preset, `values` as given) and
         `looks` (video settings by id). Without any, everything goes back to how it was."""
         self.check_clean()
@@ -273,7 +298,7 @@ class Store:
         if looks and not more:
             raise PresetError("Deadlock's video settings weren't found. Open Deadlock once, then open Look Lab again.")
         if more and sorted(ids) == sorted(old["ids"] if old else []):  # gameinfo.gi and Grimoire have no part in this
-            return self._write_all(more)
+            return self._write_all(more, expected)
         before, notes = self._before()
         preset = preset_id(before)
         if preset and notes is None:
@@ -294,14 +319,17 @@ class Store:
         files = {self.record: record, self.gameinfo: after, **more}
         if preset:  # without one, Grimoire has no part in this
             files[self.sidecar] = after_notes
-        self._write_all(files)
+        self._write_all(files, expected)
 
-    def _write_all(self, files):
+    def _write_all(self, files, expected):
         """Write all of `files` (None removes one), or none of them if that fails or is cut off."""
         def text(data):
             return None if data is None else data.decode("latin-1")
         self.check_account()
-        write(self.saving, json.dumps([[str(path), text(read(path)), text(data)] for path, data in files.items()]).encode())
+        journal = [[str(path), text(read(path)), text(data)] for path, data in files.items()]
+        if expected is not None:
+            self.check_version(expected)
+        write(self.saving, json.dumps(journal).encode())
         try:
             for path, data in files.items():
                 write(path, data) if data is not None else remove(path)

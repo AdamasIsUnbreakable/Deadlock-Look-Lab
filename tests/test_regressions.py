@@ -282,3 +282,136 @@ class Measurement(Fixture):
             with self.subTest(bad):
                 self.assertIsNone(catalog.look(bad))
         self.assertIsNotNone(catalog.look("video/mat_viewportscale=0.001563"))
+
+
+class FollowUp(Fixture):
+    def test_stale_client_cannot_remove_fog_or_overwrite_scale(self):
+        self.lab.save(["resolution", "fog"])
+        version = self.lab.status().get("saveVersion")
+        self.assertIsInstance(version, str)
+        self.edit({SCALE: "0.8"})
+        changed = self.video.read_bytes(), self.gameinfo.read_bytes()
+        with self.assertRaises(PresetError):
+            self.lab.save(["resolution"], version)
+        self.assertEqual((self.video.read_bytes(), self.gameinfo.read_bytes()), changed)
+        self.assertNotEqual(self.lab.status()["saveVersion"], version)
+        self.assertIn("fog", self.store.saved())
+
+    def test_legacy_losing_id_cannot_authorize_an_unmeasured_value(self):
+        key = "ConVars/r_texture_pool_size"
+        winner, loser = key + "=900", key + "=1600"
+        self.store.save([winner, loser], [], values={key: "900"})
+        with self.assertRaisesRegex(PresetError, "Measure"):
+            self.lab.save([loser])
+        self.assertIn(b'r_texture_pool_size "900"', self.gameinfo.read_bytes())
+        self.lab.save([winner])
+        self.assertEqual(self.store.saved(), [winner])
+
+    def test_same_video_on_other_account_cannot_authorize_save(self):
+        pick = f"video/{SCALE}=0.5"
+        self.measure([[pick]], [8, 9])
+        other = self.dir / pretend.VIDEO_FILE.replace("userdata/1/", "userdata/2/")
+        other.parent.mkdir(parents=True)
+        other.write_bytes(self.video.read_bytes())
+        users = self.dir / "Steam/config/loginusers.vdf"
+        users.parent.mkdir()
+        users.write_text(f'"{video.FIRST_ACCOUNT + 2}"\n{{\n"MostRecent" "1"\n}}')
+        second = Lab(CONFIG, self.install, self.store.state)
+        with self.assertRaisesRegex(PresetError, "Measure"):
+            second.save([pick])
+        self.assertNotEqual(second.results_dir(), self.lab.results_dir())
+        self.assertEqual(second.results(), {})
+        self.assertEqual(other.read_bytes(), pretend.VIDEO)
+
+    def test_already_full_video_does_not_create_ownership(self):
+        self.edit(FULL)
+        before = self.video.read_bytes()
+        with self.assertRaises(PresetError):
+            self.lab.save(["resolution"])
+        self.assertEqual(before, self.video.read_bytes())
+        self.assertFalse(self.store.video_record.exists())
+        self.assertEqual(self.store.saved(), [])
+
+    def test_unchanged_companion_does_not_become_owned(self):
+        self.edit({SCALE: "1"})
+        self.lab.save(["resolution"])
+        self.assertEqual(self.store.saved(), ["resolution"])
+        record = json.loads(self.store.video_record.read_text())
+        self.assertNotIn(SCALE, record["old"])
+        self.assertNotIn(SCALE, record["looks"]["resolution"])
+        self.edit({SCALE: "0.9"})
+        self.assertEqual(self.store.saved(), [])
+        self.lab.save([])
+        self.assertEqual(video.read(self.video.read_bytes())[SCALE], "0.9")
+
+    def test_sub_four_decimal_edit_survives_undo(self):
+        self.lab.save(["resolution"])
+        self.video.write_bytes(self.video.read_bytes().replace(b'"1.0"', b'"0.99996"'))
+        self.assertEqual(video.read(self.video.read_bytes())[SCALE], "0.99996")
+        self.lab.save([])
+        self.assertEqual(video.read(self.video.read_bytes())[SCALE], "0.99996")
+        self.assertTrue(video.same("0.670000", "0.67"))
+        self.assertTrue(video.same("true", "1.0"))
+
+    def test_cancel_while_reading_results_does_not_publish(self):
+        read = self.lab._read_results
+        def cancel_on_read(folder):
+            result = read(folder)
+            if self.lab.job:
+                self.lab.cancel.set()
+            return result
+        with patch.object(self.lab, "_read_results", side_effect=cancel_on_read), \
+                patch.object(self.lab, "_in_game", return_value={"ms": 8}):
+            self.lab.measure("neon", [])
+            self.lab.worker.join(5)
+        self.assertFalse(self.lab.worker.is_alive())
+        self.assertIn("cancelled", self.lab.message)
+        self.assertEqual(self.lab.results(), {})
+
+    def test_stuck_worker_has_bounded_shutdown_and_keeps_journal(self):
+        worker = self.lab.worker = Mock()
+        worker.is_alive.return_value = True
+        self.store.journal.parent.mkdir()
+        self.store.journal.write_text("{}")
+        try:
+            with self.assertRaises(TimeoutError):
+                self.lab.stop()
+            self.assertTrue(self.store.journal.exists())
+            self.assertTrue(self.lab.cancel.is_set())
+            self.assertGreater(worker.join.call_args.args[0], 0)
+        finally:
+            self.lab.worker = None
+
+    def test_unscoped_paired_cache_is_history_only(self):
+        raw = self.video.read_bytes()
+        def rounded(v):
+            try:
+                return f"{float({'true': 1, 'false': 0}.get(v, v)):.4f}"
+            except ValueError:
+                return v
+        settings = sorted((k, rounded(v)) for k, v in video.read(raw).items()
+                          if k.startswith(("r_", "mat_", "defaultres")))
+        menu = sorted((k, rounded(v)) for k, v in video.read(raw, menu_only=True).items())
+        key = self.lab._key(repr(settings) + repr(menu), "hud-both-paired-v1")
+        folder = self.store.state / "results" / key
+        folder.mkdir(parents=True)
+        pick = f"video/{SCALE}=0.5"
+        row = {"ms": 7, "picture": "old.png", "assignments": {pick: {SCALE: "0.5"}}}
+        (folder / "results.json").write_text(json.dumps({"neon": {pick: row}}))
+        self.assertEqual(self.lab.results(), {})
+        self.assertIn((key, "old.png"), [(r["folder"], r["picture"]) for r in self.lab.status()["history"]])
+        with self.assertRaisesRegex(PresetError, "Measure"):
+            self.lab.save([pick])
+
+    def test_account_change_without_video_invalidates_gameinfo_permission(self):
+        self.video.unlink()
+        users = self.dir / "Steam/config/loginusers.vdf"
+        users.parent.mkdir()
+        def switch(number):
+            users.write_text(f'"{video.FIRST_ACCOUNT + number}"\n{{\n"MostRecent" "1"\n}}')
+        switch(1)
+        first = Lab(CONFIG, self.install, self.store.state)
+        switch(2)
+        with self.assertRaisesRegex(PresetError, "Steam account"):
+            first.save(["fog"])
+        self.assertNotEqual(first.results_dir(), Lab(CONFIG, self.install, self.store.state).results_dir())

@@ -32,8 +32,11 @@ async function call(path, body) {
 
 function take(data) {
   const before = JSON.stringify(lab);
-  // A change made in the game must not be silently included in a later save.
-  if (my.kept) my.kept = my.kept.filter((id) => !lab.saved.includes(id) || data.saved.includes(id));
+  // A new version invalidates the pending edit, even when IDs happen to match.
+  if (lab && lab.saveVersion !== data.saveVersion) {
+    my.kept = [...data.saved];
+    my.note = "Settings changed. Review the refreshed list before saving.";
+  }
   lab = data;
   if (!lab.scenes.some((s) => s.id === my.scene)) my.scene = lab.scenes[0]?.id ?? null;
   if (!lab.settings.some((s) => s.id === my.sel)) my.sel = (lab.settings.find((s) => s.limited) ?? lab.settings[0])?.id ?? null;
@@ -48,9 +51,15 @@ async function act(path, body, note = "") {
     if (path === "/api/save") my.kept = [...lab.saved];
     my.note = note;
   } catch (e) {
+    if (path === "/api/save") {
+      try { take(await call("/api/state")); } catch { lost = true; }
+    }
     my.note = e.message;
+    draw();
+    return false;
   }
   draw();
+  return true;
 }
 
 async function poll() {
@@ -82,13 +91,13 @@ function cost(id) {
   const one = result([id]), base = one?.baseline;
   if (!base || !one) return null;
   if (!one.ms) return { ms: null, group: true, words: "Individual cost unknown" };
-  const exact = Math.round((one.ms - base.ms) * 1000) / 1000, tiny = exact < lab.tooSmallMs;
-  return { ms: tiny ? 0 : exact, tiny, words: !tiny ? `about ${ms(exact)}` : exact > 0 ? tooSmall() : "no extra time" };
+  const exact = Math.round((one.ms - base.ms) * 1000) / 1000, tiny = Math.abs(exact) < lab.tooSmallMs;
+  return { ms: exact, tiny, words: tiny ? tooSmall() : "about " + ms(Math.abs(exact)) };
 }
 function short(s) {
   if (!s.limited) return "";
   const c = cost(s.id);
-  return !c ? "Not measured" : c.group || c.tiny ? c.words : `about +${ms(c.ms)}`;
+  return !c ? "Not measured" : c.group || c.tiny ? c.words : "about " + (c.ms > 0 ? "+" : "") + ms(c.ms);
 }
 
 function order() {
@@ -114,15 +123,14 @@ function next() {
   my.sel = list[at + 1].id;
   draw();
 }
-const save = (ids, note) => act("/api/save", { ids }, note);
+const save = (ids, note) => act("/api/save", { ids, saveVersion: lab.saveVersion }, note);
 async function close() {
   try { await call("/api/quit", {}); } catch (e) { my.note = e.message; return draw(); }
   my.closed = true;
   draw();
 }
 async function saveAndClose() {
-  await save(my.kept, "");
-  if (!dirty()) await close();
+  if (await save(my.kept, "") && !dirty()) await close();
 }
 
 // Pages
@@ -143,7 +151,7 @@ function scenePage() {
       }))),
     el("section", {},
       lab.history?.length > 0 && el("details", {},
-        el("summary", {}, "Earlier results (different test method)"),
+        el("summary", {}, "Earlier results (Steam account unknown)"),
         lab.history.map((r) => el("p", {}, r.scene, " · ", r.trial, r.ms ? " · " + ms(r.ms) : "",
           ["picture", "clip"].map((kind) => r[kind] && el("a", {
             href: "/pictures/" + r.folder + "/" + encodeURIComponent(r[kind]), target: "_blank", rel: "noopener"
@@ -270,7 +278,9 @@ function costLine(s) {
   const c = cost(s.id);
   if (!c) return "Not measured yet";
   if (c.group) return c.words;
-  return `${isKept(s.id) ? "✓ Kept, adds" : "Adds"} ${c.words} per frame`;
+  const prefix = isKept(s.id) ? "✓ Kept, " : "";
+  if (c.tiny) return prefix + "Within measurement noise (" + c.words + ")";
+  return prefix + (c.ms < 0 ? "Saves " : "Adds ") + c.words + " per frame";
 }
 
 function timeBar(s) {
@@ -278,8 +288,13 @@ function timeBar(s) {
   if (!base || cost(s.id)?.ms == null || kept().some((k) => cost(k.id)?.ms == null)) return null;
   const c = cost(s.id), one = result([s.id]), full = 1000 / Math.min(...lab.fpsMarks) * 1.2;
   const others = kept().filter((k) => k !== s).reduce((n, k) => n + cost(k.id).ms, 0);
-  const parts = [["Your old config", base.ms, "--old"], ["Settings you kept", others, "--kept"], [s.name, c.ms, "--on"]].filter((p) => p[1] > 0);
-  const total = parts.reduce((n, p) => n + p[1], 0), scale = Math.max(full, total * 1.05);
+  const total = base.ms + others + c.ms;
+  if (total <= 0) return null;
+  // Negative time cannot be drawn as a stacked segment. Show the net duration.
+  const parts = others < 0 || c.ms < 0
+    ? [["Combined frame time", total, "--on"]]
+    : [["Your old config", base.ms, "--old"], ["Settings you kept", others, "--kept"], [s.name, c.ms, "--on"]].filter((p) => p[1] > 0);
+  const scale = Math.max(full, total * 1.05);
   const shown = one ?? base;
   return el("div.time", {},
     el("h2", {}, "Time to draw one frame (shorter is faster)"),

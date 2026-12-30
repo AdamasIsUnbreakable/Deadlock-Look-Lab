@@ -75,11 +75,13 @@ def make(lab, port):
                 if self.path == "/api/measure":
                     lab.measure(body["scene"], body["trials"], body.get("group") is True)
                 elif self.path == "/api/cancel":
-                    lab.cancel.set()
+                    lab.request_cancel()
                 elif self.path == "/api/pick":
                     lab.pick(body["id"], body["wanted"])
                 elif self.path == "/api/save":
-                    lab.save(body["ids"])
+                    if not isinstance(body.get("saveVersion"), str):
+                        raise PresetError("Refresh the page before saving.")
+                    lab.save(body["ids"], body["saveVersion"])
                 elif self.path == "/api/replay":
                     lab.new_replay()
                 elif self.path == "/api/quit":

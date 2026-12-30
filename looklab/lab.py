@@ -101,11 +101,19 @@ class Lab:
         except (PresetError, OSError, ValueError) as e:  # shown in the page, which still has to open
             self.message = str(e)
 
+    def request_cancel(self):
+        # A request that wins the lock before publication prevents the result.
+        with self.lock:
+            self.cancel.set()
+
     def stop(self):
-        """Cancel the running test and wait until the game is closed and the files are back."""
+        """Allow the full game close sequence, but never wait forever on a stuck worker."""
+        # Shutdown must remain bounded even if a worker is stalled holding the lock.
         self.cancel.set()
         if self.worker:
-            self.worker.join()
+            self.worker.join(120)
+            if self.worker.is_alive():
+                raise TimeoutError("Cleanup is still pending. Close Deadlock and reopen Look Lab to recover.")
 
     # What there is to test
 
@@ -126,7 +134,8 @@ class Lab:
         """Results only count for the same config, video settings, game build and replay."""
         settings = self.store.video_baseline()
         menu = sorted((k, video.plain(v)) for k, v in video.read(settings, menu_only=True).items())
-        return self.state / "results" / self._key(video.picture_settings(settings) + repr(menu), PROTOCOL)
+        identity = f"{PROTOCOL} account={self.store.account}"
+        return self.state / "results" / self._key(video.picture_settings(settings) + repr(menu), identity)
 
     def _key(self, settings, protocol=""):
         name, _scenes = self.replay()
@@ -139,8 +148,11 @@ class Lab:
 
     def _history(self):
         """Old media stays browsable, never usable as a baseline or permission to save."""
-        settings = video.picture_settings(self.store.video_baseline())
-        folders = {self._key(settings), self._key("")}
+        raw = self.store.video_baseline()
+        settings = video.picture_settings(raw, video.legacy_plain)
+        menu = sorted((k, video.legacy_plain(v)) for k, v in video.read(raw, menu_only=True).items())
+        folders = {self._key(""), self._key(settings), self._key(settings + repr(menu), PROTOCOL),
+                   self._key(video.picture_settings(raw))}
         return [{"folder": name, "scene": scene, "trial": trial, "picture": result.get("picture"),
                  "clip": result.get("clip"), "ms": result.get("ms")}
                 for name in sorted(folders)
@@ -214,6 +226,7 @@ class Lab:
             if problem and problem["id"] == "install":
                 return {"problem": problem, "settings": [], "scenes": [], "results": {}, "saved": [], "job": None,
                         "message": self.message}
+            version = self.store.save_version()
             old, now, found = self.store.baseline(), self.store.video_baseline(), self.replay()
             return {
                 "problem": problem,
@@ -225,6 +238,7 @@ class Lab:
                 "results": self.results(),
                 "resultsId": self.results_dir().name if found else "",
                 "saved": self.store.saved(),
+                "saveVersion": version,
                 "partialVideo": self.store.partial_video(),
                 "history": self._history() if found else [],
                 "job": self.job and {**self.job, "cancelling": self.cancel.is_set(), "seconds": round(time.monotonic() - self.job["since"])},
@@ -323,7 +337,7 @@ class Lab:
                 raise PresetError("That replay is from a different version of Deadlock. Try again in an hour.")
         self._start({"kind": "replay"}, work)
 
-    def save(self, ids):
+    def save(self, ids, expected=None):
         with self.lock:
             if self.job:
                 raise PresetError("Wait for the test to finish first.")
@@ -331,6 +345,9 @@ class Lab:
                 raise PresetError("Close Deadlock first, then save.")
             self.store.check_account()
             self.store.check_clean()
+            if expected is None:
+                expected = self.store.save_version()
+            self.store.check_version(expected)
             ordered = self._validate(ids)
             looks = {i: self.look(i) for i in ordered}
             saved = self.store.saved()
@@ -343,14 +360,18 @@ class Lab:
                 if "key" not in look:
                     continue
                 effective = self._assignment(i, ordered)
-                if i in saved and ("video" not in look or all(previous_values.get(k) == v for k, v in effective.items())):
-                    continue
+                if i in saved:
+                    if "video" in look:
+                        if all(k in previous_values and video.same(previous_values[k], v) for k, v in effective.items()):
+                            continue
+                    elif self.store.matches_saved(look):
+                        continue
                 if not any(row.get("assignments", {}).get(i) == effective
                            for scene in results.values() for row in scene.values()):
                     raise PresetError(f"Measure {look['name']} with these values before saving.")
             ids = [i for i, look in looks.items() if "video" not in look]
             video_looks = {i: look["video"] for i, look in looks.items() if "video" in look}
-            self.store.save(ids, self._lines(ids), video_looks, self._values(ids))
+            self.store.save(ids, self._lines(ids), video_looks, self._values(ids), expected)
 
     def _validate(self, ids, automatic=False):
         """A direct choice may refine a companion default, never another direct choice."""
@@ -435,7 +456,11 @@ class Lab:
             got["baseline"] = rows["base"]
             got["assignments"] = assignments
         rows[name] = {**got, "picture": picture, "seconds": round(time.monotonic() - started)}
-        write(folder / "results.json", json.dumps(results, indent=1).encode())
+        data = json.dumps(results, indent=1).encode()
+        with self.lock:
+            if self.cancel.is_set():
+                raise Cancelled
+            write(folder / "results.json", data)
 
     def _in_game(self, scene, patched, values, picture, speed=None):
         """Without `speed` (ms per frame) the game is measured. With it, that is the speed of the clip."""

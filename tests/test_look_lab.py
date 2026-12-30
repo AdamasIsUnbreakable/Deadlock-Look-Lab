@@ -454,6 +454,8 @@ class Whole(Case):
         self.addCleanup(self.lab.stop)
 
     def call(self, path, body=None, **headers):
+        if path == "/api/save" and "saveVersion" not in body:
+            body = {**body, "saveVersion": self.call("/api/state")["saveVersion"]}
         url = f"http://127.0.0.1:{self.page.server_port}{path}"
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(url, data, {"X-Look-Lab": "1", **headers})
@@ -478,6 +480,17 @@ class Whole(Case):
             time.sleep(0.05)
         self.lab.stop()
         self.fail(f"still waiting: {state['job']} {state['message']}")
+
+    def test_stale_save_rejected_before_any_write(self):
+        state = self.call("/api/save", {"ids": ["resolution", "fog"]})
+        self.assertCountEqual(state["saved"], ["resolution", "fog"])
+        self.video.write_bytes(video.change(self.video.read_bytes(), {"mat_viewportscale": "0.8"}))
+        before = self.gameinfo.read_bytes(), self.video.read_bytes(), self.notes.read_bytes()
+        for version in (state.get("saveVersion"), None):
+            response = self.call("/api/save", {"ids": ["resolution"], "saveVersion": version})
+            self.assertEqual(response.get("code"), 409)
+            self.assertEqual((self.gameinfo.read_bytes(), self.video.read_bytes(), self.notes.read_bytes()), before)
+        self.assertIn("fog", self.call("/api/state")["saved"])
 
     def test_chosen_values(self):
         self.assertIn("ConVars/r_drawropes", [s["key"] for s in self.call("/api/all")["settings"]])

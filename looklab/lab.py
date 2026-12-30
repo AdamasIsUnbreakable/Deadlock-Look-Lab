@@ -37,6 +37,15 @@ def file_name(ids):
     return name if re.fullmatch(r"[\w+-]{1,100}", name) else digest(name.encode())[:16]
 
 
+def closest(runs, count):
+    """The `count` runs with the most alike frame times, and how many ms the slowest of them is behind the fastest run
+    of all. Other programs only make the game slower, so when the run left out was the fast one, these were disturbed."""
+    runs = sorted(runs, key=lambda r: r["ms"])
+    groups = [runs[n:n + count] for n in range(len(runs) - count + 1)]
+    kept = min(groups, key=lambda g: round(g[-1]["ms"] - g[0]["ms"], 3))
+    return kept, round(kept[-1]["ms"] - runs[0]["ms"], 3)
+
+
 class Gpu:
     """Average load and highest memory use of an Nvidia card while the body runs. Stays empty on other cards."""
 
@@ -258,7 +267,7 @@ class Lab:
         everything = sorted({i for ids in todo for i in ids})
         group = group and len(todo) > 1
         # The same config can differ more between two evenings than most looks cost, so a group gets a fresh old config
-        first = [[], everything] if group else [[]] if "base" not in have else []
+        first = [[], everything] if group else [[]] if "base" not in have or [] in trials else []
         plan = first + todo
 
         def work():
@@ -274,6 +283,8 @@ class Lab:
     def _cheap(self, scene, ids):
         """(name, ms) of the test of these looks together when it costs less than two tests of the same config can differ."""
         name, got = trial_name(ids), self.results().get(scene, {})
+        if any(got.get(n, {}).get("disturbed") for n in ("base", name)):
+            return None  # these numbers can't rule anything out
         if "base" in got and name in got and got[name]["ms"] - got["base"]["ms"] < self.config["test"]["tooSmallMs"]:
             return name, got[name]["ms"]
         return None
@@ -409,20 +420,30 @@ class Lab:
         if not measure:
             return {}, timing
         # The first run is up to 8% faster when no clip was recorded before it, so then there is one more, and it doesn't count
-        runs, count = [], test["runs"] + ("problem" in timing)
+        skip = int("problem" in timing)
+        runs, planned = [], test["runs"] + skip
+
+        def benchmark():
+            if runs:
+                con.sleep(3)
+            self._step(step=f"Measuring, run {len(runs) + 1} of {max(planned, len(runs) + 1)}")
+            con.ask("citadel_hud_visible 1", settle=0.2)  # the same in every run, and like a real match
+            run = demo.benchmark(con, name, tick, tick + test["ticks"])
+            if not run:
+                raise RuntimeError("Deadlock's benchmark gave no answer. Try again.")
+            runs.append(run)
+
         with Gpu() as gpu:
-            for n in range(1, count + 1):
-                if n > 1:
-                    con.sleep(3)
-                self._step(step=f"Measuring, run {n} of {count}")
-                con.ask("citadel_hud_visible 1", settle=0.2)  # the same in every run, and like a real match
-                run = demo.benchmark(con, name, tick, tick + test["ticks"])
-                if not run:
-                    raise RuntimeError("Deadlock's benchmark gave no answer. Try again.")
-                runs.append(run)
-        kept = runs[-test["runs"]:]
-        return {**{k: round(sum(r[k] for r in kept) / len(kept), 3) for k in ("ms", "p95_ms")},
-                "runs": [r["ms"] for r in runs], "p95_runs": [r["p95_ms"] for r in runs], **gpu.result()}, timing
+            for _ in range(planned):
+                benchmark()
+            kept, behind = closest(runs[skip:], test["runs"])
+            if behind > test["runsApartMs"]:  # something else kept the PC busy, so run once more and leave the odd one out
+                benchmark()
+                kept, behind = closest(runs[skip:], test["runs"])
+        got = {k: round(sum(r[k] for r in kept) / len(kept), 3) for k in ("ms", "p95_ms")}
+        if behind > test["runsApartMs"]:
+            got["disturbed"] = True
+        return {**got, "runs": [r["ms"] for r in runs], "p95_runs": [r["p95_ms"] for r in runs], **gpu.result()}, timing
 
     # The clip. A test without one still counts, so a problem here is only noted in the results.
 

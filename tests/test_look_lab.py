@@ -436,7 +436,6 @@ class Whole(Case):
     def setUp(self):
         super().setUp()
         config = json.loads(json.dumps(CONFIG))
-        config["test"]["runs"] = 2
         for patch in (mock.patch.dict(os.environ, PATH=f"{self.dir / 'bin'}:{os.environ['PATH']}"),
                       mock.patch.object(game, "firewall_on", return_value=True),
                       mock.patch.object(vconsole.VConsole, "sleep", lambda con, s: (con.check(), time.sleep(min(s, .06)))),
@@ -538,6 +537,45 @@ class Whole(Case):
         self.assertEqual(self.call("/api/save", {"ids": []})["saved"], [])
         self.same()
 
+    def runs(self):
+        return (self.dir / "commands").read_text().split("\n").count("timedemo replays/looklab_probe")
+
+    def test_a_cheap_group_only_gets_clips(self):
+        self.call("/api/measure", {"scene": "neon", "trials": [["cables"], ["textures"], ["bloom"]], "group": True})
+        state = self.wait()
+        self.assertEqual(state["message"], "")
+        got = state["results"]["neon"]
+        self.assertEqual({k: r.get("ms") for k, r in got.items()},
+                         {"base": 7.9, "bloom+cables+textures": 7.99, "cables": None, "textures": None, "bloom": None})
+        self.assertEqual(self.runs(), 4)
+        for name in ("cables", "textures", "bloom"):
+            self.assertEqual(got[name]["group"], "bloom+cables+textures")
+            self.assertAlmostEqual(got[name]["clipFps"], 1000 / 7.99, delta=.1)
+        self.same()
+        self.call("/api/measure", {"scene": "neon", "trials": [["cables"]]})
+        self.assertEqual(self.wait()["results"]["neon"]["cables"]["ms"], 7.95)
+
+    def test_a_costly_group_is_measured_one_by_one(self):
+        self.call("/api/measure", {"scene": "neon", "trials": []})
+        first = self.wait()["results"]["neon"]["base"]["picture"]
+        time.sleep(1)
+        self.call("/api/measure", {"scene": "neon", "trials": [["fog"], ["cables"]], "group": True})
+        got = self.wait()["results"]["neon"]
+        self.assertEqual({k: r["ms"] for k, r in got.items()}, {"base": 7.9, "cables+fog": 8.17, "fog": 8.12, "cables": 7.95})
+        self.assertNotEqual(got["base"]["picture"], first)  # a group is compared with a fresh old config
+
+    def test_a_clip_that_fails_while_deadlock_closes(self):
+        for problem, close, text in ((RuntimeError("no space"), True, ""), (RuntimeError("no space"), False, "didn't close")):
+            real = game.close
+            with self.subTest(text), mock.patch.object(clip, "cut", side_effect=problem), \
+                    mock.patch.object(game, "close", lambda con, close=close: real(con) and close):
+                self.call("/api/measure", {"scene": "neon", "trials": [["fog"]]})
+                state = self.wait()
+                self.assertIn(text, state["message"])
+                self.assertFalse(self.lab.recording.exists())
+                self.same()
+        self.assertEqual(state["results"]["neon"]["fog"]["clipProblem"], "no space")
+
     def test_video_settings(self):
         self.call("/api/measure", {"scene": "neon", "trials": [["resolution"], ["resolution", "fog"]]})
         state = self.wait()
@@ -553,6 +591,7 @@ class Whole(Case):
             self.call("/api/measure", {"scene": "neon", "trials": []})
             base = self.wait()["results"]["neon"]["base"]
         self.assertEqual((base["ms"], base["clipProblem"]), (7.9, "no ffmpeg"))
+        self.assertEqual(len(base["runs"]), 3)  # the first one is faster without a clip before it, so it doesn't count
         self.assertNotIn("clip", base)
 
     def test_a_recording_that_stops_by_itself(self):

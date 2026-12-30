@@ -89,7 +89,7 @@ function allPage() {
     all.count = el("p.quiet", { role: "status" });
     all.list = el("div");
     all.box = el("div.all-settings", {},
-      el("h1", {}, "All settings"), el("p", {}, TEXT.all),
+      el("h1", {}, "All settings"), el("p", {}, TEXT.every),
       el("input.find", { type: "search", placeholder: "Find a setting", "aria-label": "Find a setting", value: all.find,
         oninput: (e) => { all.find = e.target.value; filterAll(); } }),
       el("div.buttons", {}, all.groups), all.count, all.list, el("p.quiet", {}, TEXT.notHere));

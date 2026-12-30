@@ -126,7 +126,8 @@ class Lab:
         return digest(f"{digest(self.store.baseline())} {self.build()} {name} {stamp}{settings}".encode())[:16]
 
     def results(self):
-        return self._read_results(self.results_dir())
+        """Empty without a replay, which is also what happens when Deadlock updates."""
+        return self._read_results(self.results_dir()) if self.replay() else {}
 
     @staticmethod
     def _read_results(folder):
@@ -159,7 +160,7 @@ class Lab:
                               "limited": self._limited(look, old, now)}
                              for look in self.looks.values() if "lines" in look or now],
                 "scenes": found[1] if found else [],
-                "results": self.results() if found else {},
+                "results": self.results(),
                 "resultsId": self.results_dir().name if found else "",
                 "saved": self.store.saved(),
                 "job": self.job and {**self.job, "cancelling": self.cancel.is_set(), "seconds": round(time.monotonic() - self.job["since"])},

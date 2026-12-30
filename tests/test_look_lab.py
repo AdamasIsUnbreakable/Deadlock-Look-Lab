@@ -607,6 +607,13 @@ class Whole(Case):
         self.wait()
         self.assertEqual(set(json.loads((folder / "results.json").read_text())["neon"]), {"base", "fog"})
 
+    def test_an_update_during_a_group_test(self):
+        self.call("/api/measure", {"scene": "neon", "trials": [["fog"], ["cables"]], "group": True})
+        self.wait(lambda s: s["job"]["done"] == 1 and s["job"]["step"].startswith("Taking"))
+        (self.mod / "steam.inf").write_text("ClientVersion=7000\n")
+        self.assertIn("Deadlock has updated", self.wait()["message"])
+        self.same()
+
     def test_opens_after_a_test_it_cannot_clean_up(self):
         with mock.patch.object(self.lab.store, "restore"), self.lab.store.swap(b"test"):
             pass

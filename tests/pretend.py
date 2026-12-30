@@ -80,7 +80,7 @@ def play(folder, args):
     frame += 1.4 * (b'dlss_settings_mode"\t\t"4"' in settings.read_bytes())
     settings.write_bytes(settings.read_bytes() + b"// written by the game\n")
     (folder / "playing").write_text(json.dumps(sorted(set(COSTS) - active)))
-    values, at, step, moving, ran = {"fps_max": "240", "citadel_hud_visible": "true"}, 100, 7, True, 0
+    values, at, step, moving, ran, warm = {"fps_max": "240", "citadel_hud_visible": "true"}, 100, 7, True, 0, False
     speed = float(os.environ.get("PRETEND_RUN", "0.05"))
     server = socket.create_server(("127.0.0.1", int((folder / "port").read_text())))
     console, _ = server.accept()
@@ -104,11 +104,12 @@ def play(folder, args):
             elif word in ("demo_pause", "demo_resume"):
                 moving = word == "demo_resume"
             elif word == "demo_timescale":
+                warm = warm or float(rest) != 1
                 step = 7 if float(rest) == 1 else 40  # so recording a clip doesn't take 20 seconds
             elif word == "timedemo":
                 time.sleep(speed)
                 ran += 1
-                n = frame * (0.93 if ran == 1 else 1)
+                n = frame * (0.93 if ran == 1 and not warm else 1)
                 said = [f"1919 frames {n * 1.919:.3f} seconds {1000 / n:.2f} fps ( {n:.2f} ms/f) 12.345 fps variability, "
                         f"P5/50/95 frame time 6.9/{n:.1f}/{n * 1.33:.1f} ms"]
             elif rest:

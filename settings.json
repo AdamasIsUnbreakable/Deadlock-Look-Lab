@@ -127,7 +127,7 @@
     ]
   },
   "newReplay": {"file": "looklab_replay", "moments": [20, 40, 60, 80]},
-  "test": {"runs": 4, "ignoreFirst": 1, "ticks": 1920, "tooSmallMs": 0.16},
+  "test": {"runs": 2, "ticks": 1920, "tooSmallMs": 0.2},
   "clip": {"seconds": 5, "slowMotion": 4, "recordFps": 60, "height": 1440},
   "fpsMarks": [280, 144, 100]
 }

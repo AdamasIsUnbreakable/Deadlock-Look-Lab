@@ -36,6 +36,7 @@ function take(data) {
   if (!lab.scenes.some((s) => s.id === my.scene)) my.scene = lab.scenes[0]?.id ?? null;
   if (!lab.settings.some((s) => s.id === my.sel)) my.sel = (lab.settings.find((s) => s.limited) ?? lab.settings[0])?.id ?? null;
   my.kept ??= [...lab.saved];
+  my.kept = my.kept.filter((id) => !id.includes("/") || look(id)); // a chosen value that isn't in the list anymore
   return before !== JSON.stringify(lab);
 }
 
@@ -100,7 +101,8 @@ function order() {
 const blocked = () => !!(lab.job || lab.problem);
 const measure = (...trials) => act("/api/measure", { scene: my.scene, trials });
 const measureAll = (...trials) => act("/api/measure", { scene: my.scene, trials, group: true });
-const keep = (id) => { my.kept = [...my.kept, id]; my.note = ""; draw(); };
+const same = (a, b) => look(a)?.key && look(a).key === look(b)?.key; // two values for one setting can't both be kept
+const keep = (id) => { my.kept = [...my.kept.filter((k) => !same(k, id)), id]; my.note = ""; draw(); };
 const drop = (id) => { my.kept = my.kept.filter((k) => k !== id); my.note = ""; draw(); };
 const go = (tab) => { my.tab = tab; my.note = ""; draw(); };
 function next() {
@@ -364,12 +366,12 @@ function donePage() {
 
 // Frame
 
-const PAGES = { scene: scenePage, compare: comparePage, kept: keptPage, finish: finishPage };
+const PAGES = { scene: scenePage, compare: comparePage, all: allPage, kept: keptPage, finish: finishPage };
 
 function draw() {
   if (!lab) return;
   const focus = document.activeElement?.textContent;
-  $("tabs").replaceChildren(...(my.closed ? [] : [["scene", "Scene"], ["compare", "Compare"], ["kept", `Kept (${my.kept.length})`]]).map(([id, label]) =>
+  $("tabs").replaceChildren(...(my.closed ? [] : [["scene", "Scene"], ["compare", "Compare"], ["all", "All settings"], ["kept", `Kept (${my.kept.length})`]]).map(([id, label]) =>
     button("", label, () => go(id), { "aria-pressed": my.tab === id, disabled: !!lab.job || !lab.settings.length })));
   $("status").textContent = my.closed ? "" : lab.job?.kind === "measure" ? "Testing, leave the PC alone" : "Deadlock is only open during a test";
   $("finish").hidden = my.closed;
@@ -381,7 +383,7 @@ function draw() {
   if (lab.job) my.tab = "compare";
   if (my.closed || my.tab !== "compare") playTogether([]); // they would play on unseen
   $("screen").replaceChildren(my.closed ? donePage() : lab.settings.length ? PAGES[my.tab]() : "");
-  if (focus) [...document.querySelectorAll("button")].find((b) => b.textContent === focus)?.focus({ preventScroll: true });
+  if (focus && !$("screen").contains(document.activeElement)) [...document.querySelectorAll("button")].find((b) => b.textContent === focus)?.focus({ preventScroll: true });
 }
 
 poll();

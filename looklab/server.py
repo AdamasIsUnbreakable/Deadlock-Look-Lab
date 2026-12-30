@@ -55,6 +55,11 @@ def make(lab, port):
             path = self.path.split("?")[0]
             if path == "/api/state":
                 self.answer({"app": "looklab", **lab.status()})
+            elif path == "/api/all":
+                try:
+                    self.answer({"groups": lab.words["groups"], "list": lab.words["list"], "settings": lab.catalog().all()})
+                except (PresetError, OSError) as e:
+                    self.answer({"error": str(e)}, code=409)
             elif path.startswith("/pictures/") and path.endswith((".png", ".mp4")):
                 self.file(lab.state / "results", path[len("/pictures/"):], "max-age=86400")  # each picture and clip has its own name
             else:
@@ -71,6 +76,8 @@ def make(lab, port):
                     lab.measure(body["scene"], body["trials"], body.get("group") is True)
                 elif self.path == "/api/cancel":
                     lab.cancel.set()
+                elif self.path == "/api/pick":
+                    lab.pick(body["id"], body["wanted"])
                 elif self.path == "/api/save":
                     lab.save(body["ids"])
                 elif self.path == "/api/replay":

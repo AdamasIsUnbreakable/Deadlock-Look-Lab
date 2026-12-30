@@ -13,7 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import capture, clip, demo, game, replay, video
-from .preset import PresetError, digest, lift
+from .catalog import Catalog
+from .preset import PresetError, change, digest, full, lift
 from .store import STATE, Store, write
 from .vconsole import Cancelled
 
@@ -22,11 +23,18 @@ INSTALL = Path.home() / ".local/share/Steam/steamapps/common/Deadlock/game"
 # None: only remember the value, a later step changes it.
 TEMPORARY = {"fps_max": 0, "fps_max_ui": 0, "citadel_hide_replay_hud": 1, "citadel_hud_visible": 0,
              "engine_no_focus_sleep": 0, "spec_autodirector": None, "timedemo_start": None, "timedemo_end": None}
+ALL_SETTINGS = Path(__file__).resolve().parents[1] / "all-settings.json"
 HIDE_HUD = [f"{name} {TEMPORARY[name]}" for name in ("citadel_hide_replay_hud", "citadel_hud_visible")]
 
 
 def trial_name(ids):
     return "+".join(sorted(ids)) or "base"
+
+
+def file_name(ids):
+    """trial_name for a file: chosen values have characters that a file name or an address can't hold."""
+    name = trial_name(ids)
+    return name if re.fullmatch(r"[\w+-]{1,100}", name) else digest(name.encode())[:16]
 
 
 class Gpu:
@@ -65,7 +73,9 @@ class Lab:
         self.config, self.mod, self.state = config, Path(install) / "citadel", Path(state)
         self.store = Store(self.mod, self.state, video.find(Path(install).parents[3]))
         self.recording = self.state / "recording.mkv"  # big, and gone again after every test
-        self.looks = {s["id"]: s for s in config["settings"]}
+        self.looks = {s["id"]: s for s in config["settings"]}  # the ones with a name; see look() for all of them
+        self.words, self.made = json.loads(ALL_SETTINGS.read_text()), (None, None)
+        self.picks_file = self.state / "picks.json"
         self.lock, self.cancel = threading.RLock(), threading.Event()
         self.job, self.message, self.worker = None, "", None
 
@@ -125,6 +135,39 @@ class Lab:
         stamp = int((self.mod / "replays" / f"{name}.dem").stat().st_mtime)
         return digest(f"{digest(self.store.baseline())} {self.build()} {name} {stamp}{settings}".encode())[:16]
 
+    # Chosen values
+
+    def catalog(self):
+        """Every setting there is, for the config of now."""
+        gameinfo, settings = self.store.baseline(), self.store.video_baseline()
+        if self.made[0] != (gameinfo, settings):
+            self.made = (gameinfo, settings), Catalog(self.words, gameinfo, settings)
+        return self.made[1]
+
+    def look(self, choice):
+        """A setting from settings.json or a chosen value, by id. None when there is no such thing."""
+        return self.looks.get(choice) or self.catalog().look(choice)
+
+    def picks(self):
+        """The chosen values that are in the list of tests, and the ones that are saved."""
+        try:
+            picks = json.loads(self.picks_file.read_text())
+        except (OSError, ValueError):
+            picks = []
+        saved = [i for i in self.store.saved() if i not in self.looks]
+        return [look for look in map(self.catalog().look, dict.fromkeys([*picks, *saved])) if look]
+
+    def pick(self, choice, wanted=True):
+        """Put a chosen value in the list of tests, in place of an earlier one for the same setting, or take it out."""
+        with self.lock:
+            if self.job:
+                raise PresetError("Wait for the test to finish first.")
+            look = self.catalog().look(choice)
+            if wanted and not look:
+                raise PresetError("Deadlock can't use that value, or your config already has it.")
+            ids = [p["id"] for p in self.picks() if p["id"] != choice and not (look and p["key"] == look["key"])]
+            write(self.picks_file, json.dumps([*ids, *([choice] if wanted else [])]).encode())
+
     def results(self):
         """Empty without a replay, which is also what happens when Deadlock updates."""
         return self._read_results(self.results_dir()) if self.replay() else {}
@@ -156,9 +199,9 @@ class Lab:
             old, now, found = self.store.baseline(), self.store.video_baseline(), self.replay()
             return {
                 "problem": problem,
-                "settings": [{**{k: look.get(k, "") for k in ("id", "name", "about", "warn")},
+                "settings": [{**{k: look.get(k, "") for k in ("id", "name", "about", "warn", "key")},
                               "limited": self._limited(look, old, now)}
-                             for look in self.looks.values() if "lines" in look or now],
+                             for look in [*self.picks(), *self.looks.values()] if "video" not in look or now],
                 "scenes": found[1] if found else [],
                 "results": self.results(),
                 "resultsId": self.results_dir().name if found else "",
@@ -172,7 +215,7 @@ class Lab:
     @staticmethod
     def _limited(look, gameinfo, settings):
         """Whether the old config holds this look back, in gameinfo.gi or in the video settings."""
-        return bool(lift(gameinfo, look.get("lines", []))[1]) or video.differs(settings, look.get("video", {}))
+        return "key" in look or bool(lift(gameinfo, look.get("lines", []))[1]) or video.differs(settings, look.get("video", {}))
 
     # Jobs
 
@@ -221,8 +264,9 @@ class Lab:
         def work():
             cheap = None
             for n, ids in enumerate(plan):
-                if group and n == len(first):
-                    cheap = self._cheap(scene, everything)
+                # Two settings can change the same thing. The one that lost wasn't in the group test, so it gets its own
+                if group and n >= len(first):
+                    cheap = self._cheap(scene, everything) if self._effect(ids) <= self._effect(everything) else None
                 self._step(done=n, trial=ids, clipsOnly=bool(cheap), since=time.monotonic())
                 self._trial(found, ids, cheap)
         self._start({"kind": "measure", "scene": scene, "trials": len(plan), "group": group, "trial": plan[0] if plan else []}, work)
@@ -250,19 +294,35 @@ class Lab:
                 raise PresetError("Wait for the test to finish first.")
             if game.APP_ID in game.running_apps():
                 raise PresetError("Close Deadlock first, then save.")
-            ids = [i for i in self.looks if i in ids]
-            looks = {i: self.look(i)["video"] for i in ids if "video" in self.look(i)}
-            ids = [i for i in ids if i not in looks]
-            self.store.save(ids, self._lines(ids), looks)
+            looks = {i: self.look(i) for i in self._ordered(ids)}
+            tried = {i for scene in self.results().values() for name in scene for i in name.split("+")} | set(self.store.saved())
+            for i, look in looks.items():
+                if not look:
+                    raise PresetError("One of those settings doesn't fit your config anymore. Remove it, then save again.")
+                if "key" in look and i not in tried:
+                    raise PresetError(f"Measure {look['name']} once before you save it, so you know Deadlock still opens with it.")
+            ids = [i for i, look in looks.items() if "video" not in look]
+            self.store.save(ids, self._lines(ids), {i: look["video"] for i, look in looks.items() if "video" in look}, self._values(ids))
 
     # One trial
 
-    def look(self, name):
-        return self.looks.get(name)
+    def _ordered(self, ids):
+        """The last one wins when two change the same thing. The order is fixed, so a save does what was tested:
+        settings.json first, then chosen values, and of those the ones that also change something else first."""
+        chosen = {i for i in ids if i not in self.looks}
+        return [i for i in self.looks if i in ids] + sorted(chosen, key=lambda i: (-len((self.look(i) or {}).get("video", {})), i))
+
+    def _effect(self, ids):
+        """Everything these looks change together, as {(name, value)}. A line that only loses the preset's part has None."""
+        lines = {**{full(line): None for line in self._lines(ids)}, **self._values(ids)}
+        return {*lines.items(), *self._video(self._ordered(ids)).items()}
 
     def _lines(self, ids):
         """The gameinfo.gi lines behind these looks."""
         return [line for i in ids for line in self.look(i).get("lines", [])]
+
+    def _values(self, ids):
+        return {key: value for i in ids for key, value in self.look(i).get("set", {}).items()}
 
     def _video(self, ids):
         return {name: value for i in ids for name, value in self.look(i).get("video", {}).items()}
@@ -275,11 +335,11 @@ class Lab:
         started, name = time.monotonic(), trial_name(ids)
         folder = self.results_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        patched, _changed = lift(self.store.baseline(), self._lines(ids))
+        patched, _changed = change(self.store.baseline(), self._lines(ids), self._values(ids))
         game.nothing_open()  # before any file is swapped, because an open Deadlock can write video.txt itself
-        picture = f"{scene['id']}-{name}-{int(time.time())}.png"
+        picture = f"{scene['id']}-{file_name(ids)}-{int(time.time())}.png"
         try:
-            got = self._in_game(scene, patched, self._video(ids), folder / picture, cheap and cheap[1])
+            got = self._in_game(scene, patched, self._video(self._ordered(ids)), folder / picture, cheap and cheap[1])
             if cheap:
                 got["group"] = cheap[0]
         finally:

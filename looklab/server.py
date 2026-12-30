@@ -68,7 +68,7 @@ def make(lab, port):
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                 if self.path == "/api/measure":
-                    lab.measure(body["scene"], body["trials"])
+                    lab.measure(body["scene"], body["trials"], body.get("group") is True)
                 elif self.path == "/api/cancel":
                     lab.cancel.set()
                 elif self.path == "/api/save":

@@ -54,7 +54,7 @@ async function poll() {
   try {
     const wasJob = lab?.job;
     const changed = take(await call("/api/state"));
-    if (wasJob?.trial?.length > 1 && !lab.job) my.tab = "kept";
+    if (wasJob?.trial?.length > 1 && !wasJob.group && !lab.job) my.tab = "kept";
     if (changed || lost) { lost = false; draw(); }
   } catch {
     if (!lost && !my.closed) { lost = true; draw(); }
@@ -77,8 +77,9 @@ const dirty = () => key(my.kept) !== key(lab.saved);
 function cost(id) {
   const base = result([]), one = result([id]);
   if (!base || !one) return null;
+  if (!one.ms) return { ms: 0, tiny: true, group: true, words: "too little to measure" };
   const exact = one.ms - base.ms, tiny = exact < lab.tooSmallMs;
-  return { ms: tiny ? 0 : exact, tiny, words: tiny ? tooSmall() : `about ${ms(exact)}` };
+  return { ms: tiny ? 0 : exact, tiny, words: !tiny ? `about ${ms(exact)}` : exact > 0 ? tooSmall() : "no extra time" };
 }
 function short(s) {
   if (!s.limited) return "";
@@ -98,6 +99,7 @@ function order() {
 // A test can't start while one is running or something is in the way
 const blocked = () => !!(lab.job || lab.problem);
 const measure = (...trials) => act("/api/measure", { scene: my.scene, trials });
+const measureAll = (...trials) => act("/api/measure", { scene: my.scene, trials, group: true });
 const keep = (id) => { my.kept = [...my.kept, id]; my.note = ""; draw(); };
 const drop = (id) => { my.kept = my.kept.filter((k) => k !== id); my.note = ""; draw(); };
 const go = (tab) => { my.tab = tab; my.note = ""; draw(); };
@@ -147,7 +149,8 @@ let playing = [];
 const haveClips = (...sides) => sides.some(Boolean) && sides.every((r) => !r || r.clip);
 const showClips = (...sides) => !lab.job && haveClips(...sides);
 
-const slowClip = (...sides) => sides.some((r) => r && r.clipFps < 970 / r.ms);
+const speed = (r) => r.ms ?? lab.results[my.scene][r.group]?.ms; // a clip without its own test has the speed of the group
+const slowClip = (...sides) => sides.some((r) => r && r.clipFps < 970 / speed(r));
 
 function clip(r) {
   const src = file(r.clip);
@@ -222,12 +225,15 @@ function picture(s, base, one) {
 }
 
 function busy() {
-  const job = lab.job, names = (job.trial ?? []).map((id) => look(id).name).join(", ");
-  const usual = Object.values(lab.results).flatMap((r) => Object.values(r)).map((r) => r.seconds).filter(Boolean).pop();
-  const left = usual && job.trials ? Math.max(1, Math.round((usual * job.trials - job.seconds) / 60)) : null;
+  const job = lab.job, names = (job.trial ?? []).map((id) => look(id)?.name ?? id).join(", ");
+  const done = Object.values(lab.results).flatMap((r) => Object.values(r)).filter((r) => r.seconds);
+  const usual = (done.findLast((r) => !r.ms === !!job.clipsOnly) ?? done.at(-1))?.seconds;
+  const left = usual && job.trials ? Math.max(1, Math.round((usual * (job.trials - job.done) - job.seconds) / 60)) : null;
+  const most = job.group && !job.clipsOnly ? "at most" : "about"; // the rest goes faster when the group turns out cheap
+  const testing = names.length > 80 ? `${job.trial.length} settings together` : names;
   return el("div.busy", { role: "status" },
-    el("div.title", {}, job.kind === "replay" ? "Getting a new replay" : `Measuring ${names || "your old config"}`),
-    el("div", {}, job.step || "Starting", job.trials > 1 ? `. Test ${job.done + 1} of ${job.trials}` : "", left ? `, about ${left} min left` : ""),
+    el("div.title", {}, job.kind === "replay" ? "Getting a new replay" : `${job.clipsOnly ? "Making a clip of" : "Measuring"} ${testing || "your old config"}`),
+    el("div", {}, job.step || "Starting", job.trials > 1 ? `. Test ${job.done + 1} of ${job.trials}` : "", left ? `, ${most} ${left} min left` : ""),
     job.kind === "measure" && el("strong", {}, "Leave the PC alone until this is done."),
     button(".outline", job.cancelling ? "Cancelling" : "Cancel", () => act("/api/cancel", {}), { disabled: job.cancelling }));
 }
@@ -251,13 +257,14 @@ function costLine(s) {
   if (!s.limited) return "Your config already has this on";
   const c = cost(s.id);
   if (!c) return "Not measured yet";
+  if (c.group) return `${isKept(s.id) ? "✓ Kept, costs" : "Costs"} ${c.words}`;
   return `${isKept(s.id) ? "✓ Kept, adds" : "Adds"} ${c.words} per frame`;
 }
 
 function timeBar(s) {
   const base = result([]);
   if (!base) return null;
-  const c = cost(s.id), one = result([s.id]), full = 1000 / Math.min(...lab.fpsMarks) * 1.2;
+  const c = cost(s.id), one = c?.group ? null : result([s.id]), full = 1000 / Math.min(...lab.fpsMarks) * 1.2;
   const others = kept().filter((k) => k !== s).reduce((n, k) => n + (cost(k.id)?.ms ?? 0), 0);
   const parts = [["Your old config", base.ms, "--old"], ["Settings you kept", others, "--kept"], [s.name, c?.ms ?? 0, "--on"]].filter((p) => p[1] > 0);
   const total = parts.reduce((n, p) => n + p[1], 0), scale = Math.max(full, total * 1.05);
@@ -289,7 +296,8 @@ function comparePage() {
   playTogether(showClips(base, one) ? [base, one].filter(Boolean).map(clip) : []);
   const missing = lab.settings.filter((x) => x.limited && !cost(x.id));
   const side = (word, r) => el("div", {}, el("div.name", {}, `${s.name} ${word}`),
-    el("div.number", {}, r ? ms(r.ms) : "Not measured"), el("div", {}, r ? fps(r.ms) : "\u00a0"));
+    el("div.number", {}, r?.ms ? ms(r.ms) : r ? "Not measured alone" : "Not measured"),
+    el("div", {}, r?.ms ? fps(r.ms) : "\u00a0"));
   return el(`div.compare${my.big ? ".big" : ""}${my.zoom ? ".zoomed" : ""}`, {},
     el("section.view", {},
       el("div.above.quiet", {}, el("span", {}, `Scene: ${lab.scenes.find((x) => x.id === my.scene)?.name ?? "none"}`),
@@ -306,12 +314,15 @@ function comparePage() {
       el("div.card", {},
         el("div.place.quiet", {}, `${list.indexOf(s) + 1} of ${list.length}`),
         el("h1", {}, s.name), el("p.cost", {}, costLine(s)), el("p", {}, s.about, c?.tiny && ` ${TEXT.noChange}`), steps(s),
+        c?.group && el("p.quiet", {}, TEXT.group),
+        c?.group && button(".outline", "Measure it alone", () => measure([s.id]), { disabled: blocked() }),
         s.warn && el("p.warn", {}, s.warn)),
       el("div.buttons", { style: "margin-bottom:8px" },
         button(".small", my.sort ? "Sorted by cost" : "Sort by cost", () => { my.sort = !my.sort; draw(); }, { "aria-pressed": my.sort })),
       list.map(row),
       missing.length > 0 && button(".outline.all", missing.length === lab.settings.length ? "Measure all of them" : `Measure the other ${missing.length}`,
-        () => measure(...missing.map((x) => [x.id])), { disabled: blocked() }),
+        () => measureAll(...missing.map((x) => [x.id])), { disabled: blocked() }),
+      missing.length > 1 && el("p.quiet", {}, TEXT.all),
       el("p.quiet", {}, TEXT.noise(lab.tooSmallMs, tooSmall()))));
 }
 
@@ -319,7 +330,7 @@ function keptPage() {
   const list = kept(), base = result([]), together = list.length > 1 ? result(my.kept) : null;
   const unknown = list.filter((s) => !cost(s.id));
   const total = together?.ms ?? (base && !unknown.length ? base.ms + list.reduce((n, s) => n + cost(s.id).ms, 0) : null);
-  const how = together ? "measured together" : list.length > 1 ? "added up from single tests" : "";
+  const how = together ? "measured together" : list.some((s) => cost(s.id)?.group) ? "estimated from a group test" : list.length > 1 ? "added up from single tests" : "";
   return el("div.narrow", {},
     el("h1", {}, !list.length ? "You haven't kept anything yet" : `You kept ${list.length} setting${list.length > 1 ? "s" : ""}`),
     !list.length && el("p", {}, "Press Keep it on a setting you like, and it shows up here."),

@@ -1,13 +1,15 @@
 """The tests themselves: which trials to run, what one trial does, and the results on disk.
 
 A trial is the old config plus some looks, in one scene. "base" is the old config alone. Every trial opens
-Deadlock, takes a picture, records a clip, measures, and closes it again.
+Deadlock, takes a picture, records a clip, measures, and closes it again. A group test measures many looks at once
+first. When they cost too little together, each look only gets its picture and clip.
 """
 import json
 import re
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import capture, clip, demo, game, replay, video
@@ -160,7 +162,7 @@ class Lab:
                 "results": self.results() if found else {},
                 "resultsId": self.results_dir().name if found else "",
                 "saved": self.store.saved(),
-                "job": self.job and {**self.job, "cancelling": self.cancel.is_set(), "seconds": round(time.monotonic() - self.job["started"])},
+                "job": self.job and {**self.job, "cancelling": self.cancel.is_set(), "seconds": round(time.monotonic() - self.job["since"])},
                 "message": self.message,
                 "tooSmallMs": self.config["test"]["tooSmallMs"],
                 "fpsMarks": self.config["fpsMarks"],
@@ -179,7 +181,7 @@ class Lab:
                 raise PresetError("A test is already running.")
             self.cancel.clear()
             self.message = ""
-            self.job = {"step": "", "done": 0, "started": time.monotonic(), **job}
+            self.job = {"step": "", "done": 0, "since": time.monotonic(), **job}
             self.worker = threading.Thread(target=self._run, args=(work,), daemon=True)
             self.worker.start()
 
@@ -199,21 +201,36 @@ class Lab:
         with self.lock:
             self.job.update(now)
 
-    def measure(self, scene, trials):
+    def measure(self, scene, trials, group=False):
+        """Test each list of looks in `trials`. With `group`, test all of them together first."""
         problem = self.problem()
         if problem:
             raise PresetError(problem["text"])
         found = next((s for s in self.replay()[1] if s["id"] == scene), None)
-        if not found or not all(i in self.looks for ids in trials for i in ids):
+        if not found or not all(self.look(i) for ids in trials for i in ids):
             raise PresetError("That scene or setting doesn't exist.")
         have = self.results().get(scene, {})
-        todo = ([[]] if "base" not in have else []) + [ids for ids in trials if ids]
+        todo = [ids for ids in trials if ids]
+        everything = sorted({i for ids in todo for i in ids})
+        group = group and len(todo) > 1
+        # The same config can differ more between two evenings than most looks cost, so a group gets a fresh old config
+        first = [[], everything] if group else [[]] if "base" not in have else []
 
         def work():
-            for n, ids in enumerate(todo):
-                self._step(done=n, trial=ids)
-                self._trial(found, ids)
-        self._start({"kind": "measure", "scene": scene, "trials": len(todo), "trial": todo[0] if todo else []}, work)
+            cheap = None
+            for n, ids in enumerate(first + todo):
+                if group and n == len(first):
+                    cheap = self._cheap(scene, everything)
+                self._step(done=n, trial=ids, clipsOnly=bool(cheap), since=time.monotonic())
+                self._trial(found, ids, cheap)
+        self._start({"kind": "measure", "scene": scene, "trials": len(first + todo), "group": group, "trial": (first + todo or [[]])[0]}, work)
+
+    def _cheap(self, scene, ids):
+        """(name, ms) of the test of these looks together when it costs less than two tests of the same config can differ."""
+        name, got = trial_name(ids), self.results().get(scene, {})
+        if "base" in got and name in got and got[name]["ms"] - got["base"]["ms"] < self.config["test"]["tooSmallMs"]:
+            return name, got[name]["ms"]
+        return None
 
     def new_replay(self):
         def work():
@@ -232,20 +249,24 @@ class Lab:
             if game.APP_ID in game.running_apps():
                 raise PresetError("Close Deadlock first, then save.")
             ids = [i for i in self.looks if i in ids]
-            looks = {i: self.looks[i]["video"] for i in ids if "video" in self.looks[i]}
+            looks = {i: self.look(i)["video"] for i in ids if "video" in self.look(i)}
             ids = [i for i in ids if i not in looks]
             self.store.save(ids, self._lines(ids), looks)
 
     # One trial
 
+    def look(self, name):
+        return self.looks.get(name)
+
     def _lines(self, ids):
         """The gameinfo.gi lines behind these looks."""
-        return [line for i in ids for line in self.looks[i].get("lines", [])]
+        return [line for i in ids for line in self.look(i).get("lines", [])]
 
     def _video(self, ids):
-        return {name: value for i in ids for name, value in self.looks[i].get("video", {}).items()}
+        return {name: value for i in ids for name, value in self.look(i).get("video", {}).items()}
 
-    def _trial(self, scene, ids):
+    def _trial(self, scene, ids, group=None):
+        """With a cheap `group` test, (name, ms), only take the picture and clip, at the frame rate of that test."""
         problem = self.problem()  # again for every test: the firewall can be turned off halfway through a list
         if problem:
             raise PresetError(problem["text"])
@@ -256,7 +277,9 @@ class Lab:
         game.nothing_open()  # before any file is swapped, because an open Deadlock can write video.txt itself
         picture = f"{scene['id']}-{name}-{int(time.time())}.png"
         try:
-            got = self._in_game(scene, patched, self._video(ids), folder / picture)
+            got = self._in_game(scene, patched, self._video(ids), folder / picture, group and group[1])
+            if group:
+                got["group"] = group[0]
         finally:
             self.recording.unlink(missing_ok=True)
         results = self._read_results(folder)
@@ -264,8 +287,11 @@ class Lab:
                                                      "seconds": round(time.monotonic() - started)}
         write(folder / "results.json", json.dumps(results, indent=1).encode())
 
-    def _in_game(self, scene, patched, values, picture):
-        with self.store.swap(patched, values), (self.state / "console.log").open("w") as log:
+    def _in_game(self, scene, patched, values, picture, speed=None):
+        """Without `speed` (ms per frame) the game is measured. With it, that is the speed of the clip."""
+        # The clip is finished while Deadlock closes. The first `with` waits for that, also when closing fails
+        with ThreadPoolExecutor(1) as aside, self.store.swap(patched, values), \
+                (self.state / "console.log").open("w") as log:
             self._step(step="Opening Deadlock")
             con, old = game.launch(self.cancel, log=log), {}
             try:
@@ -277,10 +303,11 @@ class Lab:
                     raise
                 self._remember(con, old)
                 self._step(step="Loading the replay")
-                got, timing = self._look(con, scene, picture)
+                got, timing = self._look(con, scene, picture, measure=speed is None)
+                made = aside.submit(self._cut, picture.with_suffix(".mp4"), timing, speed or got["ms"])
             finally:
                 self._put_back(con, old)
-        return {**got, **self._cut(picture.with_suffix(".mp4"), timing, got["ms"])}
+        return {**got, **made.result()}
 
     def _remember(self, con, old):
         for name, value in TEMPORARY.items():
@@ -303,7 +330,7 @@ class Lab:
         if not closed:
             raise RuntimeError("Deadlock didn't close. Close it yourself before the next test.")
 
-    def _look(self, con, scene, picture):
+    def _look(self, con, scene, picture, measure):
         test, (name, _scenes) = self.config["test"], self.replay()
         ticks = demo.load(con, name)
         if not ticks:
@@ -317,19 +344,23 @@ class Lab:
         if not capture.by_window(picture):
             raise RuntimeError("No picture could be taken of the Deadlock window.")
         timing = self._record(con, tick)
-        runs = []
+        if not measure:
+            return {}, timing
+        # The first run is up to 8% faster when no clip was recorded before it, so then there is one more, and it doesn't count
+        runs, count = [], test["runs"] + ("problem" in timing)
         with Gpu() as gpu:
-            for n in range(1, test["runs"] + 1):
-                self._step(step=f"Measuring, run {n} of {test['runs']}")
+            for n in range(1, count + 1):
+                if n > 1:
+                    con.sleep(3)
+                self._step(step=f"Measuring, run {n} of {count}")
                 con.ask("citadel_hud_visible 1", settle=0.2)  # the same in every run, and like a real match
                 run = demo.benchmark(con, name, tick, tick + test["ticks"])
                 if not run:
                     raise RuntimeError("Deadlock's benchmark gave no answer. Try again.")
                 runs.append(run)
-                con.sleep(3)
-        kept = runs[test["ignoreFirst"]:]
+        kept = runs[-test["runs"]:]
         return {**{k: round(sum(r[k] for r in kept) / len(kept), 3) for k in ("ms", "p95_ms")},
-                "runs": [r["ms"] for r in runs], **gpu.result()}, timing
+                "runs": [r["ms"] for r in runs], "p95_runs": [r["p95_ms"] for r in runs], **gpu.result()}, timing
 
     # The clip. A test without one still counts, so a problem here is only noted in the results.
 
@@ -348,7 +379,6 @@ class Lab:
         if "problem" in timing:
             return {"clipProblem": timing["problem"]}
         want = self.config["clip"]
-        self._step(step="Finishing the clip")
         try:
             fps = clip.cut(self.recording, target, timing, want["seconds"], 1000 / ms, want["height"])
             return {"clip": target.name, "clipFps": round(fps, 1)}

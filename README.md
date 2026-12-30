@@ -35,10 +35,14 @@ the part that runs the game.
 - A setting can also have a `video` part: values for Deadlock's own video settings (`video.txt` in Steam's userdata
   folder). Those win over the same settings in gameinfo.gi. They are swapped and put back the same way.
 - A test swaps gameinfo.gi, opens Deadlock with `-insecure` (no matchmaking), pauses a replay, takes a picture, records
-  a clip, runs Valve's benchmark 4 times and ignores the first run, which is always faster. Then it closes the game and puts
+  a clip and runs Valve's benchmark twice. Without a clip the first run is faster, so then it runs once more and the first
+  one doesn't count. Then it closes the game and puts
   gameinfo.gi and video.txt back. If the PC dies halfway, the next start puts them back. If something else changed
   gameinfo.gi in the meantime (a game update, Grimoire), that newer file stays and the old one is kept next to the
   results. video.txt always goes back whole, because the game writes it too.
+- Measuring all settings starts with a fresh test of the old config and one of all of them together. If the group costs
+  less than `tooSmallMs` in `settings.json`, each setting only gets a picture and a clip, at the frame rate of the group.
+  A setting that makes the game faster could then hide one that makes it slower. "Measure it alone" shows its own cost.
 - A clip is recorded while the replay plays 4 times slower, before the benchmark. ffmpeg then speeds it up and gives it
   the average frame rate the benchmark measured, so recording can't change the numbers or the clip's frame rate. If
   recording fails, the test still counts and `results.json` says why under `clipProblem`.

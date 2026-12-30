@@ -622,6 +622,35 @@ class Whole(Case):
         self.assertEqual(len(base["runs"]), 3)  # the first one is faster without a clip before it, so it doesn't count
         self.assertNotIn("clip", base)
 
+    def test_disturbed_runs(self):
+        busy = self.dir / "busy"
+        for extra, ms, count, disturbed in (([0, .7, .02], 7.91, 3, None), ([0, .3], 8.05, 2, None), ([0, .7, 1.9], 8.25, 3, True)):
+            busy.write_text(json.dumps(extra))
+            with self.subTest(extra):
+                self.call("/api/measure", {"scene": "neon", "trials": [[]]})  # again, although it was measured before
+                state = self.wait()
+                self.assertEqual(state["message"], "")
+                base = state["results"]["neon"]["base"]
+                self.assertEqual((base["ms"], len(base["runs"]), len(base["p95_runs"]), base.get("disturbed")), (ms, count, count, disturbed))
+        self.assertIsNone(self.lab._cheap("neon", []))
+        busy.unlink()
+        self.call("/api/measure", {"scene": "neon", "trials": [[]]})
+        self.assertNotIn("disturbed", self.wait()["results"]["neon"]["base"])
+
+    def test_disturbed_without_a_clip(self):
+        """The first run still doesn't count."""
+        (self.dir / "busy").write_text("[0, 0, 0.7]")
+        with mock.patch.object(clip, "encoder", side_effect=FileNotFoundError("no ffmpeg")):
+            self.call("/api/measure", {"scene": "neon", "trials": []})
+            base = self.wait()["results"]["neon"]["base"]
+        self.assertEqual((base["ms"], len(base["runs"])), (7.9, 4))
+
+    def test_a_disturbed_group_is_measured_one_by_one(self):
+        (self.dir / "busy").write_text("[0, 0.7, 1.9]")
+        self.call("/api/measure", {"scene": "neon", "trials": [["cables"], ["textures"]], "group": True})
+        got = self.wait()["results"]["neon"]
+        self.assertTrue(got["cables"]["ms"] and got["textures"]["ms"])
+
     def test_a_recording_that_stops_by_itself(self):
         """The test counts, says why there is no clip, and is measured at normal speed."""
         (self.dir / "bin/ffmpeg").write_text('#!/bin/bash\n[[ "$*" == *x11grab* ]] && echo "BadMatch" >&2 && exit 1\nexit 0\n')

@@ -110,6 +110,8 @@ def play(folder, args):
                 time.sleep(speed)
                 ran += 1
                 n = frame * (0.93 if ran == 1 and not warm else 1)
+                if (folder / "busy").exists():  # extra ms for each run, when something else keeps the PC busy
+                    n += (json.loads((folder / "busy").read_text()) + [0] * ran)[ran - 1]
                 said = [f"1919 frames {n * 1.919:.3f} seconds {1000 / n:.2f} fps ( {n:.2f} ms/f) 12.345 fps variability, "
                         f"P5/50/95 frame time 6.9/{n:.1f}/{n * 1.33:.1f} ms"]
             elif rest:

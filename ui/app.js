@@ -293,6 +293,13 @@ function row(s) {
       "aria-pressed": on, "aria-label": `${label}: ${s.name}` }, label));
 }
 
+/** A warning when one of these tests was disturbed, with a button that repeats only those. */
+function shaky(...tests) {
+  const again = tests.filter((ids) => result(ids)?.disturbed);
+  return again.length > 0 && el("div", { style: "margin-bottom:16px" }, el("p.warn", { style: "margin-bottom:8px" }, TEXT.disturbed),
+    button(".outline", "Measure again", () => measure(...again), { disabled: blocked() }));
+}
+
 function comparePage() {
   const s = look(my.sel), base = result([]), one = result([s.id]), list = order(), c = cost(s.id);
   playTogether(showClips(base, one) ? [base, one].filter(Boolean).map(clip) : []);
@@ -316,6 +323,7 @@ function comparePage() {
       el("div.card", {},
         el("div.place.quiet", {}, `${list.indexOf(s) + 1} of ${list.length}`),
         el("h1", {}, s.name), el("p.cost", {}, costLine(s)), el("p", {}, s.about, c?.tiny && ` ${TEXT.noChange}`), steps(s),
+        shaky([], [s.id]),
         c?.group && el("p.quiet", {}, TEXT.group),
         c?.group && button(".outline", "Measure it alone", () => measure([s.id]), { disabled: blocked() }),
         s.warn && el("p.warn", {}, s.warn)),
@@ -340,6 +348,7 @@ function keptPage() {
       el("div", {}, "Your old config", el("div.number", {}, ms(base.ms)), fps(base.ms)),
       el("div", {}, "With what you kept", el("div.number", {}, total ? ms(total) : "Not measured"),
         total ? [fps(total), how].filter(Boolean).join(", ") : `${unknown.map((s) => s.name).join(", ")} not measured in this scene`)),
+    list.length > 0 && shaky([], ...(together ? [my.kept] : list.map((s) => [s.id]))),
     list.map((s) => el("div.keptrow", {}, el("strong", {}, s.name, s.warn && el("small", {}, s.warn)), el("span", {}, short(s)),
       button(".small", "Remove", () => drop(s.id), { disabled: !!lab.job }))),
     el("div.buttons", {},

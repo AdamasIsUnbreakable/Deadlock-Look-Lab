@@ -100,9 +100,9 @@ function order() {
 // A test can't start while one is running or something is in the way
 const blocked = () => !!(lab.job || lab.problem);
 const measure = (...trials) => act("/api/measure", { scene: my.scene, trials });
+const measureAll = (...trials) => act("/api/measure", { scene: my.scene, trials, group: true });
 const same = (a, b) => look(a)?.key && look(a).key === look(b)?.key; // two values for one setting can't both be kept
 const keep = (id) => { my.kept = [...my.kept.filter((k) => !same(k, id)), id]; my.note = ""; draw(); };
-const measureAll = (...trials) => act("/api/measure", { scene: my.scene, trials, group: true });
 const drop = (id) => { my.kept = my.kept.filter((k) => k !== id); my.note = ""; draw(); };
 const go = (tab) => { my.tab = tab; my.note = ""; draw(); };
 function next() {

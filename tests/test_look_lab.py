@@ -212,7 +212,6 @@ class Store(Case):
 
 
 class Game(unittest.TestCase):
-
     def test_running_apps(self):
         procs = [(1, ["reaper", "SteamLaunch", "AppId=620"]), (2, ["Z:\\game\\bin\\win64\\deadlock.exe"]),
                  (3, ["zsh", "-c", "ps | grep deadlock.exe; SteamLaunch AppId=1"])]

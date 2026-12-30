@@ -23,10 +23,8 @@ INSTALL = Path.home() / ".local/share/Steam/steamapps/common/Deadlock/game"
 # None: only remember the value, a later step changes it.
 TEMPORARY = {"fps_max": 0, "fps_max_ui": 0, "citadel_hide_replay_hud": 1, "citadel_hud_visible": 0,
              "engine_no_focus_sleep": 0, "spec_autodirector": None, "timedemo_start": None, "timedemo_end": None}
-HIDE_HUD = [f"{name} {TEMPORARY[name]}" for name in ("citadel_hide_replay_hud", "citadel_hud_visible")]
-
-
 ALL_SETTINGS = Path(__file__).resolve().parents[1] / "all-settings.json"
+HIDE_HUD = [f"{name} {TEMPORARY[name]}" for name in ("citadel_hide_replay_hud", "citadel_hud_visible")]
 
 
 def trial_name(ids):
@@ -294,7 +292,8 @@ class Lab:
                 raise PresetError("Wait for the test to finish first.")
             if game.APP_ID in game.running_apps():
                 raise PresetError("Close Deadlock first, then save.")
-            looks = {i: self.look(i) for i in [*(i for i in self.looks if i in ids), *(i for i in ids if i not in self.looks)]}
+            named = [i for i in self.looks if i in ids]  # these first, in the order of settings.json
+            looks = {i: self.look(i) for i in named + [i for i in ids if i not in self.looks]}
             tried = {i for scene in self.results().values() for name in scene for i in name.split("+")} | set(self.store.saved())
             for i, look in looks.items():
                 if not look:

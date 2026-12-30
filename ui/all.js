@@ -39,10 +39,11 @@ function values(s) {
 function allRow(s) {
   const pick = picked(s), saved = pick && lab.saved.includes(pick.id);
   const off = { disabled: !!lab.job };
+  const add = () => input.value.trim() && choose(s, input.value.trim().replace(",", "."));
   const input = el("input.value", { type: "text", inputMode: "decimal", placeholder: "Other value", "aria-label": `Other value for ${s.title || s.name}`, ...off,
-    onkeydown: (e) => { if (e.key === "Enter" && input.value.trim()) choose(s, input.value.trim().replace(",", ".")); } });
+    onkeydown: (e) => { if (e.key === "Enter") add(); } });
   const free = s.kind !== "switch" && s.choices.every(([v, name]) => name === v || name.endsWith("%")); // named choices are all there are
-  const undoable = s.undo && !values(s).some((v) => v === s.game);
+  const offered = values(s), undoable = s.undo && !offered.includes(s.game);
   return el("div.setting", {},
     el("div", {}, el("strong", {}, s.title || s.name), s.title && el("small.code", {}, s.name), s.about && el("p.quiet", {}, s.about)),
     el("div.now", {}, el("div", {}, "Yours: ", el("b", {}, word(s, s.now))), s.game !== "" && el("div.quiet", {}, `Game's own: ${word(s, s.game)}`)),
@@ -50,9 +51,9 @@ function allRow(s) {
       : pick ? el("div.buttons", {}, el("span.chosen", {}, saved ? "Saved: " : "In your tests: ", el("b", {}, pick.name.split(": ").pop())),
         button(".small", "Test it", () => { my.sel = pick.id; go("compare"); }, off),
         !saved && button(".link", "Remove", () => unpick(pick.id), off))
-      : el("div.buttons", {}, values(s).map((v) => button(".small", word(s, v), () => choose(s, v), { ...off, "aria-label": `${s.title || s.name}: ${word(s, v)}` })),
+      : el("div.buttons", {}, offered.map((v) => button(".small", word(s, v), () => choose(s, v), { ...off, "aria-label": `${s.title || s.name}: ${word(s, v)}` })),
         undoable && button(".small", "Game's own", () => choose(s, null), off),
-        free && [input, button(".small", "Add", () => input.value.trim() && choose(s, input.value.trim().replace(",", ".")), off)]));
+        free && [input, button(".small", "Add", add, off)]));
 }
 
 function filterAll() {

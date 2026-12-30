@@ -38,10 +38,12 @@ def file_name(ids):
 
 
 def closest(runs, count):
-    """The `count` runs with the most alike frame times, and how far apart those are in ms."""
+    """The `count` runs with the most alike frame times, and how many ms the slowest of them is behind the fastest run
+    of all. Other programs only make the game slower, so when the run left out was the fast one, these were disturbed."""
     runs = sorted(runs, key=lambda r: r["ms"])
     groups = [runs[n:n + count] for n in range(len(runs) - count + 1)]
-    return min(((g, round(g[-1]["ms"] - g[0]["ms"], 3)) for g in groups), key=lambda g: g[1])
+    kept = min(groups, key=lambda g: round(g[-1]["ms"] - g[0]["ms"], 3))
+    return kept, round(kept[-1]["ms"] - runs[0]["ms"], 3)
 
 
 class Gpu:
@@ -434,12 +436,12 @@ class Lab:
         with Gpu() as gpu:
             for _ in range(planned):
                 benchmark()
-            kept, apart = closest(runs[skip:], test["runs"])
-            if apart > test["runsApartMs"]:  # something else kept the PC busy, so run once more and leave the odd one out
+            kept, behind = closest(runs[skip:], test["runs"])
+            if behind > test["runsApartMs"]:  # something else kept the PC busy, so run once more and leave the odd one out
                 benchmark()
-                kept, apart = closest(runs[skip:], test["runs"])
+                kept, behind = closest(runs[skip:], test["runs"])
         got = {k: round(sum(r[k] for r in kept) / len(kept), 3) for k in ("ms", "p95_ms")}
-        if apart > test["runsApartMs"]:
+        if behind > test["runsApartMs"]:
             got["disturbed"] = True
         return {**got, "runs": [r["ms"] for r in runs], "p95_runs": [r["p95_ms"] for r in runs], **gpu.result()}, timing
 

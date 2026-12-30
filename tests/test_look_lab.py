@@ -624,7 +624,10 @@ class Whole(Case):
 
     def test_disturbed_runs(self):
         busy = self.dir / "busy"
-        for extra, ms, count, disturbed in (([0, .7, .02], 7.91, 3, None), ([0, .3], 8.05, 2, None), ([0, .7, 1.9], 8.25, 3, True)):
+        for extra, ms, count, disturbed in (
+                ([0, .7, .02], 7.91, 3, None), ([0, .3], 8.05, 2, None),
+                ([0, .7, .72], 8.61, 3, True),  # it went on during the last run, so the two that are alike are the wrong ones
+                ([0, .7, 1.9], 8.25, 3, True)):
             busy.write_text(json.dumps(extra))
             with self.subTest(extra):
                 self.call("/api/measure", {"scene": "neon", "trials": [[]]})  # again, although it was measured before

@@ -27,6 +27,7 @@ CONFIG = json.loads((pretend.ROOT / "settings.json").read_text())
 class Case(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
         self.install = pretend.make(self.dir)
         self.mod = self.install / "citadel"
         self.gameinfo, self.notes = self.mod / "gameinfo.gi", self.mod / "grimoire-performance.json"
@@ -450,6 +451,7 @@ class Whole(Case):
         threading.Thread(target=self.page.serve_forever, daemon=True).start()
         self.addCleanup(self.page.server_close)
         self.addCleanup(self.page.shutdown)
+        self.addCleanup(self.lab.stop)
 
     def call(self, path, body=None, **headers):
         url = f"http://127.0.0.1:{self.page.server_port}{path}"
@@ -463,12 +465,18 @@ class Whole(Case):
                 return {"code": e.code, **json.load(e)}
 
     def wait(self, until=lambda s: not s["job"], timeout=40):
-        end = time.monotonic() + timeout
+        # Keep the original timeout for each trial. A five-launch job can
+        # legitimately take longer on a slow runner, even while making progress.
+        end, done = time.monotonic() + timeout, 0
         while time.monotonic() < end:
             state = self.call("/api/state")
+            if state["job"] and state["job"]["done"] > done:
+                done = state["job"]["done"]
+                end = time.monotonic() + timeout
             if until(state):
                 return state
             time.sleep(0.05)
+        self.lab.stop()
         self.fail(f"still waiting: {state['job']} {state['message']}")
 
     def test_chosen_values(self):
@@ -559,7 +567,11 @@ class Whole(Case):
                 hud = command
             elif command.startswith(("demo_timescale 0.25", "timedemo ")):
                 self.assertEqual(hud, f"citadel_hud_visible {int(command.startswith('timedemo '))}")
-        self.assertGreater(len(commands) - commands[::-1].index("fps_max 240"), commands.index("fps_max 0"))
+        for command in ("citadel_hide_replay_hud false", "citadel_hud_visible true"):
+            self.assertEqual(commands.count(command), commands.count("quit"))
+        self.assertEqual(commands.count("quit"), 3)
+        self.assertEqual(commands.count("fps_max 240"), 3)
+        self.assertGreater(commands.index("fps_max 240"), commands.index("fps_max 0"))
         self.assertEqual(self.call("/api/save", {"ids": ["fog"]})["saved"], ["fog"])
         self.assertEqual(self.call("/api/state")["results"], state["results"])
         self.assertEqual(self.call("/api/save", {"ids": []})["saved"], [])
@@ -599,7 +611,10 @@ class Whole(Case):
                     mock.patch.object(game, "close", lambda con, close=close: real(con) and close):
                 self.call("/api/measure", {"scene": "neon", "trials": [["fog"]]})
                 state = self.wait()
-                self.assertIn(text, state["message"])
+                if text:
+                    self.assertIn(text, state["message"])
+                else:
+                    self.assertEqual(state["message"], "")
                 self.assertFalse(self.lab.recording.exists())
                 self.same()
         self.assertEqual(state["results"]["neon"]["fog"]["clipProblem"], "no space")
@@ -619,7 +634,7 @@ class Whole(Case):
             self.call("/api/measure", {"scene": "neon", "trials": []})
             base = self.wait()["results"]["neon"]["base"]
         self.assertEqual((base["ms"], base["clipProblem"]), (7.9, "no ffmpeg"))
-        self.assertEqual(len(base["runs"]), 3)  # the first one is faster without a clip before it, so it doesn't count
+        self.assertEqual(len(base["runs"]), 3)  # the simulator gives the unscored warm-up a different time
         self.assertNotIn("clip", base)
 
     def test_a_recording_that_stops_by_itself(self):
@@ -693,7 +708,9 @@ class Whole(Case):
     def test_cancel_clicked_again_and_again(self):
         self.call("/api/measure", {"scene": "rooftop", "trials": [["fog"]]})
         self.wait(lambda s: s["job"]["step"].startswith("Taking"))
+        deadline = time.monotonic() + 40
         while self.call("/api/cancel", {})["job"]:
+            self.assertLess(time.monotonic(), deadline)
             time.sleep(0.01)
         self.assertIn("cancelled", self.call("/api/state")["message"])
         commands = (self.dir / "commands").read_text().split("\n")
@@ -805,8 +822,23 @@ class Program(Case):
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def test_stopped_during_a_test(self):
+        # The baseline swap must differ from the saved file, or a broken
+        # shutdown that only unlinks the journal would look successful.
+        saved = store.Store(self.mod, self.dir / "state", self.video)
+        saved.save(["fog"], ["fog_enable"])
+        before = self.gameinfo.read_bytes()
+        self.assertNotEqual(before, pretend.GAMEINFO)
         number, program = self.start()
-        self.addCleanup(program.kill)
+
+        def stop_program():
+            if program.poll() is None:
+                program.terminate()
+                try:
+                    program.wait(30)
+                except subprocess.TimeoutExpired:
+                    program.kill()
+                    program.wait()
+        self.addCleanup(stop_program)
         request = urllib.request.Request(f"http://127.0.0.1:{number}/api/measure",
                                          b'{"scene": "neon", "trials": []}', {"X-Look-Lab": "1"})
         end = time.monotonic() + 20
@@ -818,13 +850,16 @@ class Program(Case):
                 time.sleep(0.1)
         while time.monotonic() < end and not (self.dir / "commands").exists():
             time.sleep(0.05)
-        self.assertNotEqual(self.gameinfo.read_bytes(), b"")
+        self.assertTrue((self.dir / "commands").is_file())
+        self.assertEqual(self.gameinfo.read_bytes(), pretend.GAMEINFO)
         self.assertTrue((self.dir / "state/swap.json").exists())
         program.terminate()
         program.wait(30)
         self.assertFalse((self.dir / "state/swap.json").exists())
         self.assertEqual((self.dir / "commands").read_text().split("\n")[-2], "quit")
         self.assertFalse(game.client_processes())
+        self.assertEqual(self.gameinfo.read_bytes(), before)
+        saved.save([], [])
         self.same()
 
 

@@ -80,7 +80,7 @@ def play(folder, args):
     frame += 1.4 * (b'dlss_settings_mode"\t\t"4"' in settings.read_bytes())
     settings.write_bytes(settings.read_bytes() + b"// written by the game\n")
     (folder / "playing").write_text(json.dumps(sorted(set(COSTS) - active)))
-    values, at, step, moving, ran, warm = {"fps_max": "240", "citadel_hud_visible": "true"}, 100, 7, True, 0, False
+    values, at, step, moving, ran, warm = {"fps_max": "240", "citadel_hud_visible": "true", "citadel_hide_replay_hud": "false"}, 100, 7, True, 0, False
     speed = float(os.environ.get("PRETEND_RUN", "0.05"))
     server = socket.create_server(("127.0.0.1", int((folder / "port").read_text())))
     console, _ = server.accept()

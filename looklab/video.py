@@ -64,3 +64,18 @@ def differs(data, values):
 def picture_settings(data):
     """Everything in the file that changes the picture, as one string. Results only count while this stays the same."""
     return repr(sorted((k, plain(v)) for k, v in read(data).items() if k.startswith(("r_", "mat_", "defaultres"))))
+
+
+def require(data, values):
+    from .preset import PresetError
+    missing = values.keys() - read(data).keys()
+    if missing:
+        raise PresetError("Settings missing from video.txt: " + ", ".join(sorted(missing)))
+
+
+def rollback(original, applied, current):
+    """Only revert keys still at the value we wrote. Keep independent edits."""
+    was, have = read(original), read(current)
+    back = {k: was[k] for k, v in applied.items()
+            if k in was and k in have and not same(was[k], v) and same(have[k], v)}
+    return change(current, back)

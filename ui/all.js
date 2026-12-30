@@ -1,15 +1,20 @@
 // The page with every setting. Picking a value puts it in the list on the Compare page, where it is tested like the others.
 // The rows are built once and then hidden or shown, so what you type and where you scrolled stays.
-const all = { data: null, asked: "", find: "", group: "", box: null, error: "" };
+const all = { data: null, asked: null, find: "", group: "", box: null, error: "" };
 
 async function loadAll() {
   const id = lab.resultsId; // a different config or game means different values
-  if (all.asked === id && all.data) return;
+  if (all.asked === id) return;
   all.asked = id;
+  all.data = null;
+  all.error = "";
   try {
-    all.data = await call("/api/all");
+    const data = await call("/api/all");
+    if (all.asked !== id) return;
+    all.data = data;
     all.error = "";
   } catch (e) {
+    if (all.asked !== id) return;
     all.data = null;
     all.error = e.message;
   }
@@ -79,7 +84,8 @@ function fillAll() {
 
 function allPage() {
   loadAll();
-  if (!all.data) return el("div.narrow", {}, el("p", {}, all.error || "Loading the settings"));
+  if (!all.data) return el("div.narrow", {}, el("p", {}, all.error || "Loading the settings"),
+    all.error && button(".small", "Retry", () => { all.asked = null; draw(); }));
   if (!all.box) {
     const have = new Set(all.data.settings.filter((s) => !s.ignored).map((s) => s.group)), useless = all.data.settings.some((s) => s.ignored);
     all.groups = [["", "All"], ...all.data.groups.filter(([id]) => have.has(id)), ...(useless ? [["ignored", "Does nothing"]] : [])].map(([id, name]) => {

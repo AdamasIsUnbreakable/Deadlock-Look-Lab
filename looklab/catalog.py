@@ -15,7 +15,7 @@ VALUE = re.compile(r"[\w.\- ]{1,64}", re.A)  # nothing that could end the line, 
 SHAPES = {"whole": r"-?\d{1,10}", "number": r"-?\d{1,10}(\.\d{1,8})?", "switch": "0|1"}
 # The test decides these itself, or they belong to the monitor and the PC. They stay in Deadlock's own menu.
 NOT_OURS = re.compile(r"video/(cpu_level|mem_level|gpu_mem_level|gpu_level|knowndevice|defaultres.*|refreshrate_.*|.*fullscreen.*|nowindowborder|"
-                      r"mat_vsync|high_dpi|recommendedheight|useadvanced|monitor_index|aspectratiomode)|ConVars/fps_max(_ui)?")
+                      r"mat_vsync|high_dpi|recommendedheight|useadvanced|monitor_index|aspectratiomode)|ConVars/fps_max(_ui)?", re.I)
 
 
 class Catalog:
@@ -24,6 +24,7 @@ class Catalog:
         self.words, self.lines = words, entries(gameinfo)
         self.known = {name.lower(): about for name, about in words["settings"].items()}
         self.video = {f"video/{name}": value for name, value in video.read(settings, menu_only=True).items()}
+        self.menu = {key.lower() for key in self.video}
         ours = [key for key, line in self.lines.items() if line["tag"]]
         written = {key.lower(): key for key in self.lines}  # the game doesn't care about capitals, but a second line would clash
         named = [written.get(key.lower(), key) for key in words["settings"] if key.startswith("ConVars/") and not words["settings"][key].get("ignored")]
@@ -43,20 +44,30 @@ class Catalog:
 
     def _ignored(self, key):
         """Why changing it does nothing, or ""."""
-        if key.startswith("ConVars/") and f"video/{key[8:]}" in self.video:
+        if key.lower().startswith("convars/") and f"video/{key[8:]}".lower() in self.menu:
             return "video"
         return self._about(key).get("ignored", "")
+
+    def _kind(self, key):
+        now = self._now(key)[0] or ""
+        if now.lower() in ("true", "false"):
+            return "switch"
+        if "kind" in self._about(key):
+            return self._about(key)["kind"]
+        if re.fullmatch(SHAPES["whole"], now):
+            return "whole"
+        return "number" if re.fullmatch(SHAPES["number"], now) else "text"
 
     def all(self):
         rows = []
         for key in self.keys:
             about, (now, game) = self._about(key), self._now(key)
-            kind = about.get("kind") or ("whole" if re.fullmatch(r"-?\d+", now or "") else "text")
-            if (now or "").lower() in ("true", "false"):
-                kind = "switch"
+            kind = self._kind(key)
             rows.append({"key": key, "name": key.split("/", 1)[1], "title": about.get("title", ""), "about": about.get("about", ""),
                          "group": about.get("group", "video" if key in self.video else "engine"), "kind": kind,
-                         "choices": about.get("choices", []), "now": _tidy(kind, now), "game": _tidy(kind, game),
+                         "choices": [[v, label] for v, label in about.get("choices", [])
+                                     if all(f"video/{k}" in self.video for k in about.get("with", {}).get(v, {}))],
+                         "now": _tidy(kind, now), "game": _tidy(kind, game),
                          "undo": self._undoable(key), "ignored": self._ignored(key)})
         order = [group for group, _name in self.words["groups"]]
         return sorted(rows, key=lambda row: (order.index(row["group"]), not row["title"], (row["title"] or row["name"]).lower()))
@@ -66,6 +77,8 @@ class Catalog:
 
     def look(self, choice):
         """What a chosen value is, in the same form as a setting in settings.json. None when it can't be used."""
+        if not isinstance(choice, str):
+            return None
         key, equals, value = choice.partition("=")
         if key not in self.keys or self._ignored(key) or (equals and not self._fits(key, value)):
             return None
@@ -79,7 +92,10 @@ class Catalog:
         look = {"id": choice, "key": key, "name": f"{title}: {word if equals else 'game’s own value'}",
                 "about": " ".join(filter(None, [about.get("about", ""), self._seen(about)]))}
         if key in self.video:
-            return {**look, "video": {**about.get("with", {}).get(value, {}), key[6:]: _like(now, value)}}
+            coupled = about.get("with", {}).get(value, {})
+            if any(f"video/{k}" not in self.video for k in coupled):
+                return None
+            return {**look, "video": {**coupled, key[6:]: _like(now, value)}}
         return {**look, "set": {key: value}} if equals else {**look, "lines": [key]}
 
     def _seen(self, about):
@@ -87,10 +103,13 @@ class Catalog:
 
     def _fits(self, key, value):
         about = self._about(key)
-        shape = SHAPES.get(about.get("kind"))
+        shape = SHAPES.get(self._kind(key))
+        choices = dict(about.get("choices", []))
+        if any(k != label and not label.endswith("%") for k, label in choices.items()) and value not in choices:
+            return False
         if not VALUE.fullmatch(value) or value != value.strip() or shape and not re.fullmatch(shape, value):
             return False
-        return not shape or about.get("min", float("-inf")) <= float(video.plain(value)) <= about.get("max", float("inf"))
+        return not shape or about.get("min", float("-inf")) <= float(value) <= about.get("max", float("inf"))
 
 
 def _tidy(kind, value):

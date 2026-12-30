@@ -32,6 +32,8 @@ async function call(path, body) {
 
 function take(data) {
   const before = JSON.stringify(lab);
+  // A change made in the game must not be silently included in a later save.
+  if (my.kept) my.kept = my.kept.filter((id) => !lab.saved.includes(id) || data.saved.includes(id));
   lab = data;
   if (!lab.scenes.some((s) => s.id === my.scene)) my.scene = lab.scenes[0]?.id ?? null;
   if (!lab.settings.some((s) => s.id === my.sel)) my.sel = (lab.settings.find((s) => s.limited) ?? lab.settings[0])?.id ?? null;
@@ -43,6 +45,7 @@ function take(data) {
 async function act(path, body, note = "") {
   try {
     take(await call(path, body));
+    if (path === "/api/save") my.kept = [...lab.saved];
     my.note = note;
   } catch (e) {
     my.note = e.message;
@@ -76,16 +79,16 @@ const kept = () => lab.settings.filter((s) => isKept(s.id));
 const dirty = () => key(my.kept) !== key(lab.saved);
 
 function cost(id) {
-  const base = result([]), one = result([id]);
+  const one = result([id]), base = one?.baseline;
   if (!base || !one) return null;
-  if (!one.ms) return { ms: 0, tiny: true, group: true, words: "too little to measure" };
-  const exact = one.ms - base.ms, tiny = exact < lab.tooSmallMs;
+  if (!one.ms) return { ms: null, group: true, words: "Individual cost unknown" };
+  const exact = Math.round((one.ms - base.ms) * 1000) / 1000, tiny = exact < lab.tooSmallMs;
   return { ms: tiny ? 0 : exact, tiny, words: !tiny ? `about ${ms(exact)}` : exact > 0 ? tooSmall() : "no extra time" };
 }
 function short(s) {
   if (!s.limited) return "";
   const c = cost(s.id);
-  return !c ? "Not measured" : c.tiny ? c.words : `about +${ms(c.ms)}`;
+  return !c ? "Not measured" : c.group || c.tiny ? c.words : `about +${ms(c.ms)}`;
 }
 
 function order() {
@@ -139,6 +142,12 @@ function scenePage() {
           el("span", {}, done ? `${done} of ${lab.settings.length} measured` : "Nothing measured yet"));
       }))),
     el("section", {},
+      lab.history?.length > 0 && el("details", {},
+        el("summary", {}, "Earlier results (different test method)"),
+        lab.history.map((r) => el("p", {}, r.scene, " · ", r.trial, r.ms ? " · " + ms(r.ms) : "",
+          ["picture", "clip"].map((kind) => r[kind] && el("a", {
+            href: "/pictures/" + r.folder + "/" + encodeURIComponent(r[kind]), target: "_blank", rel: "noopener"
+          }, " " + kind))))),
       el("h2", {}, "Before your first test"),
       el("ul", {}, TEXT.before.map((t) => el("li", {}, t))),
       button(".main", "Use this scene", () => go("compare"), { disabled: !my.scene })));
@@ -151,7 +160,7 @@ let playing = [];
 const haveClips = (...sides) => sides.some(Boolean) && sides.every((r) => !r || r.clip);
 const showClips = (...sides) => !lab.job && haveClips(...sides);
 
-const speed = (r) => r.ms ?? lab.results[my.scene][r.group]?.ms; // a clip without its own test has the speed of the group
+const speed = (r) => r.ms ?? r.groupMs; // a clip without its own test has the speed of the group
 const slowClip = (...sides) => sides.some((r) => r && r.clipFps < 970 / speed(r));
 
 function clip(r) {
@@ -256,19 +265,20 @@ function steps(s) {
 }
 
 function costLine(s) {
+  if (s.unavailable) return "A required setting is missing from video.txt";
   if (!s.limited) return "Your config already has this on";
   const c = cost(s.id);
   if (!c) return "Not measured yet";
-  if (c.group) return `${isKept(s.id) ? "✓ Kept, costs" : "Costs"} ${c.words}`;
+  if (c.group) return c.words;
   return `${isKept(s.id) ? "✓ Kept, adds" : "Adds"} ${c.words} per frame`;
 }
 
 function timeBar(s) {
-  const base = result([]);
-  if (!base) return null;
-  const c = cost(s.id), one = c?.group ? null : result([s.id]), full = 1000 / Math.min(...lab.fpsMarks) * 1.2;
-  const others = kept().filter((k) => k !== s).reduce((n, k) => n + (cost(k.id)?.ms ?? 0), 0);
-  const parts = [["Your old config", base.ms, "--old"], ["Settings you kept", others, "--kept"], [s.name, c?.ms ?? 0, "--on"]].filter((p) => p[1] > 0);
+  const base = result([s.id])?.baseline ?? result([]);
+  if (!base || cost(s.id)?.ms == null || kept().some((k) => cost(k.id)?.ms == null)) return null;
+  const c = cost(s.id), one = result([s.id]), full = 1000 / Math.min(...lab.fpsMarks) * 1.2;
+  const others = kept().filter((k) => k !== s).reduce((n, k) => n + cost(k.id).ms, 0);
+  const parts = [["Your old config", base.ms, "--old"], ["Settings you kept", others, "--kept"], [s.name, c.ms, "--on"]].filter((p) => p[1] > 0);
   const total = parts.reduce((n, p) => n + p[1], 0), scale = Math.max(full, total * 1.05);
   const shown = one ?? base;
   return el("div.time", {},
@@ -284,7 +294,7 @@ function timeBar(s) {
 
 function row(s) {
   const has = cost(s.id), on = isKept(s.id);
-  const label = !s.limited ? "On" : on ? "✓ Kept" : has ? "Keep" : "Measure";
+  const label = s.unavailable ? "Unavailable" : !s.limited ? "On" : on ? "✓ Kept" : has ? "Keep" : "Measure";
   const action = on ? () => drop(s.id) : has ? () => keep(s.id) : () => { my.sel = s.id; measure([s.id]); };
   return el(`div.row${s.id === my.sel ? ".picked" : ""}`, {},
     el("button.pick", { onclick: () => { my.sel = s.id; draw(); }, disabled: !!lab.job, "aria-pressed": s.id === my.sel },
@@ -294,7 +304,7 @@ function row(s) {
 }
 
 function comparePage() {
-  const s = look(my.sel), base = result([]), one = result([s.id]), list = order(), c = cost(s.id);
+  const s = look(my.sel), one = result([s.id]), base = one?.baseline ?? result([]), list = order(), c = cost(s.id);
   playTogether(showClips(base, one) ? [base, one].filter(Boolean).map(clip) : []);
   const missing = lab.settings.filter((x) => x.limited && !cost(x.id));
   const side = (word, r) => el("div", {}, el("div.name", {}, `${s.name} ${word}`),
@@ -329,10 +339,11 @@ function comparePage() {
 }
 
 function keptPage() {
-  const list = kept(), base = result([]), together = list.length > 1 ? result(my.kept) : null;
-  const unknown = list.filter((s) => !cost(s.id));
+  const list = kept(), together = list.length ? result(my.kept) : null;
+  const base = together?.baseline ?? result([]);
+  const unknown = list.filter((s) => cost(s.id)?.ms == null);
   const total = together?.ms ?? (base && !unknown.length ? base.ms + list.reduce((n, s) => n + cost(s.id).ms, 0) : null);
-  const how = together ? "measured together" : list.some((s) => cost(s.id)?.group) ? "estimated from a group test" : list.length > 1 ? "added up from single tests" : "";
+  const how = list.length < 2 ? "" : together?.ms ? "measured together" : "estimated from individual tests";
   return el("div.narrow", {},
     el("h1", {}, !list.length ? "You haven't kept anything yet" : `You kept ${list.length} setting${list.length > 1 ? "s" : ""}`),
     !list.length && el("p", {}, "Press Keep it on a setting you like, and it shows up here."),
@@ -343,10 +354,11 @@ function keptPage() {
     list.map((s) => el("div.keptrow", {}, el("strong", {}, s.name, s.warn && el("small", {}, s.warn)), el("span", {}, short(s)),
       button(".small", "Remove", () => drop(s.id), { disabled: !!lab.job }))),
     el("div.buttons", {},
-      list.length > 1 && button(".outline", together ? "Measured together" : "Measure these together",
-        () => { my.tab = "compare"; measure(my.kept); }, { disabled: !!together || blocked() }),
+      list.length > 1 && button(".outline", together?.ms ? "Measured together" : "Measure these together",
+        () => { my.tab = "compare"; measure(my.kept); }, { disabled: !!together?.ms || blocked() }),
       button(".main", "Save these settings", () => save(my.kept, my.kept.length ? TEXT.savedNow : TEXT.undone), { disabled: !dirty() || !!lab.job }),
-      lab.saved.length > 0 && button(".outline", "Undo the save", () => save([], TEXT.undone), { disabled: !!lab.job })),
+      (lab.saved.length > 0 || lab.partialVideo) && button(".outline", "Undo the save", () => save([], TEXT.undone), { disabled: !!lab.job })),
+    lab.partialVideo && el("p.warn", {}, "Part of a saved setting changed outside Look Lab. Undo restores only the values Look Lab still controls."),
     el("p.quiet", {}, lab.saved.length && dirty() ? TEXT.changed : TEXT.save));
 }
 

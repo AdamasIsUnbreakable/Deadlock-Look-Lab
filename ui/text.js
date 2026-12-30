@@ -9,7 +9,7 @@ const TEXT = {
     "During a test, other programs on this PC could send commands to Deadlock. Your firewall keeps other computers out.",
   ],
   noChange: "No cost and no difference in the picture can mean the game ignores this setting.",
-  group: "This was tested together with other settings, and the whole group cost too little to measure.",
+  group: "The group was close to its baseline. This clip plays at the group rate. Measure this setting alone to find its cost.",
   all: "This tests all of them together first. If that costs too little to measure, each one only gets a clip, which is faster.",
   noise: (ms, tooSmall) => `Two tests of the same thing can differ by about ${ms} ms. Costs smaller than that show as "${tooSmall}".`,
   clip: "Each side plays at the average frame rate it was measured at. Stutters don't show, and your monitor has to be fast enough to show the difference.",

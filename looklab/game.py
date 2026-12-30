@@ -3,6 +3,7 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -65,8 +66,10 @@ def launch(cancel, log=None, timeout=240):
     nothing_open()
     if cancel.is_set():
         raise Cancelled
-    subprocess.Popen(["steam", "-applaunch", APP_ID, *OPTIONS],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    launcher = subprocess.Popen(["steam", "-applaunch", APP_ID, *OPTIONS],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    # Steam can outlive the game. Reap the launcher without blocking cancellation.
+    threading.Thread(target=launcher.wait, daemon=True).start()
     end = time.monotonic() + timeout
     while True:
         if cancel.is_set() or time.monotonic() > end:

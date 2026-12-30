@@ -56,14 +56,20 @@ def read(path):
 
 
 class Store:
-    def __init__(self, mod, state=STATE, video_file=None):
+    def __init__(self, mod, state=STATE, video_file=None, steam=None):
+        self.steam = steam
         self.video = video_file
+        self.required_video = {}
         # Each Steam account has its own video.txt, so its own record too. The path is .../userdata/<account>/1422450/local/cfg/
         self.video_record = Path(state) / f"saved-video-{video_file.parts[-5] if video_file else 'none'}.json"
         self.played_since = False  # restore() found a video.txt that the game had written after the swap
         self.gameinfo, self.sidecar, self.state = mod / "gameinfo.gi", mod / "grimoire-performance.json", Path(state)
         self.journal, self.record = self.state / "swap.json", self.state / "saved.json"
         self.saving = self.state / "saving.json"
+
+    def check_account(self):
+        if self.steam is not None and video.find(self.steam) != self.video:
+            raise PresetError("Steam account or video settings changed. Reopen Look Lab before testing or saving.")
 
     # One test
 
@@ -73,7 +79,7 @@ class Store:
         self._undo_unfinished_save()
         info, changed, problems = self._swapped(), False, []
         for keys, put_back in ((("path", "original", "patched"), self._restore_gameinfo),
-                               (("video", "videoOriginal", "videoPatched"), self._restore_video)):
+                               (("video", "videoOriginal", "videoPatched", "applied"), self._restore_video)):
             if keys[0] not in info:
                 continue
             try:
@@ -119,7 +125,7 @@ class Store:
         return now != original, ""
 
     def _restore_video(self, info):
-        """The game can write this file when it closes, so it goes back whatever is in it now."""
+        """A newer file may contain unrelated changes from the game or its owner."""
         path, backup = Path(info["video"]), self.state / "video.backup"
         if not path.parent.exists():
             raise PresetError("Deadlock's video settings can't be put back yet, because their folder wasn't found. "
@@ -127,18 +133,33 @@ class Store:
         original, now = backup.read_bytes(), read(path)
         if digest(original) != info["videoOriginal"]:
             raise PresetError(f"The backup {backup} is damaged, so video.txt was left alone.")
-        if now != original:
-            write(path, original)
-        if game.APP_ID in game.running_apps():  # it still has the test's settings, and can write them when it closes
+        self.played_since = now is not None and digest(now) not in (info["videoOriginal"], info["videoPatched"])
+        restored = original
+        if self.played_since:
+            # Old journals have only a digest. Keep both versions for manual recovery.
+            if "applied" not in info:
+                if game.APP_ID in game.running_apps():
+                    raise PresetError("Close Deadlock before recovering the earlier test.")
+                aside = self.state / f"video-{time.time_ns()}.backup"
+                write(aside, original)
+                return False, f"Video settings changed after an older test. Compare your original settings in {aside}."
+            if video.read(now):
+                merged = video.rollback(original, info["applied"], now)
+                if video.read(merged) != video.read(original):
+                    restored = merged
+            else:
+                write(self.state / f"video-unreadable-{time.time_ns()}.backup", now)
+        if now != restored:
+            write(path, restored)
+        if game.APP_ID in game.running_apps():
             raise PresetError("Deadlock is still open, so your video settings can't be put back for good yet. "
                               "Close Deadlock, then open Look Lab again.")
-        self.played_since = now is not None and digest(now) not in (info["videoOriginal"], info["videoPatched"])
-        return now != original, ""
+        return now != restored, ""
 
     @contextmanager
     def swap(self, patched, values=None):
         """Run the body with `patched` as gameinfo.gi and the video settings in `values`."""
-        self._check_clean()
+        self.check_clean()
         original = self.gameinfo.read_bytes()
         write(self.state / "gameinfo.backup", original)
         info = {"path": str(self.gameinfo), "original": digest(original), "patched": digest(patched)}
@@ -147,9 +168,11 @@ class Store:
             raise PresetError("Deadlock's video settings weren't found. Open Deadlock once, then open Look Lab again.")
         if self.video_baseline():
             now = self.video.read_bytes()
+            video.require(now, values or {})
             settings = video.change(self.video_baseline(), values or {})
             write(self.state / "video.backup", now)
-            info.update(video=str(self.video), videoOriginal=digest(now), videoPatched=digest(settings))
+            info.update(video=str(self.video), videoOriginal=digest(now), videoPatched=digest(settings), applied=video.read(settings))
+            self.check_account()
         write(self.journal, json.dumps(info).encode())
         try:
             write(self.gameinfo, patched)
@@ -159,7 +182,7 @@ class Store:
         finally:
             self.restore()
 
-    def _check_clean(self):
+    def check_clean(self):
         """Finish what an earlier test or save left behind. Raises when that still isn't possible."""
         if self.journal.exists() or self.saving.exists():
             self.restore()
@@ -180,7 +203,7 @@ class Store:
 
     def saved(self):
         record = self._record()
-        return [*self._saved_video()["looks"], *(record["ids"] if record else [])]
+        return [*self.saved_video()["looks"], *(record["ids"] if record else [])]
 
     # video.txt
 
@@ -188,30 +211,48 @@ class Store:
         """video.txt, or during a test the one that goes back afterwards. Empty when there is none."""
         if not self.video:
             return b""
-        return read(self.state / "video.backup" if "video" in self._swapped() else self.video) or b""
+        return read(self.state / "video.backup" if self._swapped().get("video") == str(self.video) else self.video) or b""
 
-    def _saved_video(self):
+    def saved_video(self):
         """{"looks": {id: its settings}, "old": what they were}, without looks that were changed in the game since."""
         try:
             record, now = json.loads(self.video_record.read_text()), self._current_video()
         except (OSError, ValueError):
             return {"looks": {}, "old": {}}
-        looks = {i: values for i, values in record["looks"].items() if not video.differs(now, values)}
-        ours = {name for values in looks.values() for name in values}
-        return {"looks": looks, "old": {name: value for name, value in record["old"].items() if name in ours}}
+        have = video.read(now)
+        looks, old = {}, {}
+        for i, values in record["looks"].items():
+            owned = {k: v for k, v in values.items() if k in have and video.same(have[k], v)}
+            old.update({k: record["old"][k] for k in owned if k in record["old"]})
+            # A partial look is undoable, but keeping it would reapply the user's edits.
+            if owned and owned == values:
+                looks[i] = owned
+        # Companion values may have been supplied by a separate pick. Once
+        # that pick changes, never expand a surviving fragment back to a full look.
+        covered = {k for values in looks.values() for k in values}
+        complete = {i: v for i, v in looks.items() if self.required_video.get(i, set()) <= covered}
+        return {"looks": complete, "old": old}
+
+    def partial_video(self):
+        saved = self.saved_video()
+        return bool(saved["old"].keys() - {k for values in saved["looks"].values() for k in values})
 
     def video_baseline(self):
         """The video settings as they were before anything Look Lab saved."""
-        return video.change(self._current_video(), self._saved_video()["old"])
+        return video.change(self._current_video(), self.saved_video()["old"])
 
     def _video_files(self, looks):
         """What a save with exactly these `looks` ({id: settings}) writes."""
+        if not self._current_video() and self.video_record.exists():
+            raise PresetError("Waiting for video.txt to undo saved settings.")
         if not self._current_video() or not (looks or self.video_record.exists()):
             return {}
         before = self.video_baseline()
         old, values = video.read(before), {k: v for look in looks.values() for k, v in look.items()}
-        # Two looks can set the same thing. The last one wins, so only that one remembers it.
+        video.require(before, values)
+        # Remember only effective assignments.
         looks = {i: {k: v for k, v in look.items() if values[k] == v} for i, look in looks.items()}
+        looks = {i: v for i, v in looks.items() if v}
         record = json.dumps({"looks": looks, "old": {k: old[k] for k in values if k in old}}).encode() if looks else None
         return {self.video_record: record, self.video: video.change(before, values)}
 
@@ -227,7 +268,7 @@ class Store:
     def save(self, ids, names, looks=None, values=None):
         """Make the saved looks exactly `ids` (in gameinfo.gi: `names` without the preset, `values` as given) and
         `looks` (video settings by id). Without any, everything goes back to how it was."""
-        self._check_clean()
+        self.check_clean()
         old, more = self._record(), self._video_files(looks or {})
         if looks and not more:
             raise PresetError("Deadlock's video settings weren't found. Open Deadlock once, then open Look Lab again.")
@@ -243,6 +284,8 @@ class Store:
         after, after_notes, record = before, notes, None
         if ids:
             after, changed = change(before, names, values or {})
+            if after == before:
+                raise PresetError("These settings would not change gameinfo.gi. Check your preset.")
             if preset:
                 after_notes = remember(notes, preset, changed, after)
             write(self.state / "saved-gameinfo.before", before)
@@ -257,6 +300,7 @@ class Store:
         """Write all of `files` (None removes one), or none of them if that fails or is cut off."""
         def text(data):
             return None if data is None else data.decode("latin-1")
+        self.check_account()
         write(self.saving, json.dumps([[str(path), text(read(path)), text(data)] for path, data in files.items()]).encode())
         try:
             for path, data in files.items():
@@ -269,18 +313,30 @@ class Store:
     def _undo_unfinished_save(self):
         if not self.saving.exists():
             return
-        for name, old, new in json.loads(self.saving.read_text()):
+        entries = json.loads(self.saving.read_text())
+        # The account may have changed since the crash. The journal owns its original
+        # destination, including when Steam no longer reports that account.
+        targets = [Path(name) for name, _, _ in entries if Path(name).name == "video.txt"]
+        if targets and game.APP_ID in game.running_apps():
+            raise PresetError("Deadlock is still open. Close it and reopen Look Lab to recover the interrupted save.")
+        for target in targets:
+            if not target.is_file():
+                raise PresetError(f"Waiting for {target} to recover the interrupted save.")
+        for name, old, new in entries:
             path = Path(name)
             now = read(path)
-            now = now if now is None else now.decode("latin-1")
-            if path == self.video and now and old and new and now != new:
-                # The game wrote it again since. Only the settings this save changed go back.
-                was, ours = video.read(old.encode("latin-1")), video.read(new.encode("latin-1"))
-                have = video.read(now.encode("latin-1"))
-                back = {k: v for k, v in was.items() if v != ours.get(k) and k in have and video.same(have[k], ours[k])}
-                write(path, video.change(now.encode("latin-1"), back))
+            before = None if old is None else old.encode("latin-1")
+            after = None if new is None else new.encode("latin-1")
+            if now == before:
                 continue
-            if now == old or now != new:  # nothing to undo, or someone else's newer file
-                continue
-            write(path, old.encode("latin-1")) if old is not None else remove(path)
+            if path in targets and now != after:
+                if not now or not video.read(now):
+                    raise PresetError(f"Can't read {path}. The interrupted save is still pending.")
+                restored = video.rollback(before, video.read(after), now)
+                if restored != now:
+                    write(path, restored)
+            elif now == after:
+                write(path, before) if before is not None else remove(path)
+        if targets and game.APP_ID in game.running_apps():
+            raise PresetError("Close Deadlock and reopen Look Lab to finish recovery.")
         remove(self.saving)

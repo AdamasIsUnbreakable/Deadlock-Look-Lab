@@ -11,7 +11,7 @@ import re
 from . import video
 from .preset import entries
 
-VALUE = re.compile(r"[\w.\- ]{1,64}")  # nothing that could end the line, the quotes or the id
+VALUE = re.compile(r"[\w.\- ]{1,64}", re.A)  # nothing that could end the line, the quotes or the id
 SHAPES = {"whole": r"-?\d{1,10}", "number": r"-?\d{1,10}(\.\d{1,8})?", "switch": "0|1"}
 # The test decides these itself, or they belong to the monitor and the PC. They stay in Deadlock's own menu.
 NOT_OURS = re.compile(r"video/(cpu_level|mem_level|gpu_mem_level|gpu_level|knowndevice|defaultres.*|refreshrate_.*|.*fullscreen.*|nowindowborder|"
@@ -25,7 +25,8 @@ class Catalog:
         self.known = {name.lower(): about for name, about in words["settings"].items()}
         self.video = {f"video/{name}": value for name, value in video.read(settings, menu_only=True).items()}
         ours = [key for key, line in self.lines.items() if line["tag"]]
-        named = [key for key in words["settings"] if key.startswith("ConVars/") and not words["settings"][key].get("ignored")]
+        written = {key.lower(): key for key in self.lines}  # the game doesn't care about capitals, but a second line would clash
+        named = [written.get(key.lower(), key) for key in words["settings"] if key.startswith("ConVars/") and not words["settings"][key].get("ignored")]
         self.keys = [key for key in dict.fromkeys([*self.video, *ours, *named]) if not NOT_OURS.fullmatch(key)]
 
     def _about(self, key):

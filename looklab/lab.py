@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import capture, clip, demo, game, replay, video
 from .catalog import Catalog
-from .preset import PresetError, change, digest, lift
+from .preset import PresetError, change, digest, full, lift
 from .store import STATE, Store, write
 from .vconsole import Cancelled
 
@@ -264,8 +264,9 @@ class Lab:
         def work():
             cheap = None
             for n, ids in enumerate(plan):
-                if group and n == len(first):
-                    cheap = self._cheap(scene, everything)
+                # Two settings can change the same thing. The one that lost wasn't in the group test, so it gets its own
+                if group and n >= len(first):
+                    cheap = self._cheap(scene, everything) if self._effect(ids) <= self._effect(everything) else None
                 self._step(done=n, trial=ids, clipsOnly=bool(cheap), since=time.monotonic())
                 self._trial(found, ids, cheap)
         self._start({"kind": "measure", "scene": scene, "trials": len(plan), "group": group, "trial": plan[0] if plan else []}, work)
@@ -293,8 +294,7 @@ class Lab:
                 raise PresetError("Wait for the test to finish first.")
             if game.APP_ID in game.running_apps():
                 raise PresetError("Close Deadlock first, then save.")
-            named = [i for i in self.looks if i in ids]  # these first, in the order of settings.json
-            looks = {i: self.look(i) for i in named + [i for i in ids if i not in self.looks]}
+            looks = {i: self.look(i) for i in self._ordered(ids)}
             tried = {i for scene in self.results().values() for name in scene for i in name.split("+")} | set(self.store.saved())
             for i, look in looks.items():
                 if not look:
@@ -305,6 +305,17 @@ class Lab:
             self.store.save(ids, self._lines(ids), {i: look["video"] for i, look in looks.items() if "video" in look}, self._values(ids))
 
     # One trial
+
+    def _ordered(self, ids):
+        """The last one wins when two change the same thing. The order is fixed, so a save does what was tested:
+        settings.json first, then chosen values, and of those the ones that also change something else first."""
+        chosen = {i for i in ids if i not in self.looks}
+        return [i for i in self.looks if i in ids] + sorted(chosen, key=lambda i: (-len((self.look(i) or {}).get("video", {})), i))
+
+    def _effect(self, ids):
+        """Everything these looks change together, as {(name, value)}. A line that only loses the preset's part has None."""
+        lines = {**{full(line): None for line in self._lines(ids)}, **self._values(ids)}
+        return {*lines.items(), *self._video(self._ordered(ids)).items()}
 
     def _lines(self, ids):
         """The gameinfo.gi lines behind these looks."""
@@ -328,7 +339,7 @@ class Lab:
         game.nothing_open()  # before any file is swapped, because an open Deadlock can write video.txt itself
         picture = f"{scene['id']}-{file_name(ids)}-{int(time.time())}.png"
         try:
-            got = self._in_game(scene, patched, self._video(ids), folder / picture, cheap and cheap[1])
+            got = self._in_game(scene, patched, self._video(self._ordered(ids)), folder / picture, cheap and cheap[1])
             if cheap:
                 got["group"] = cheap[0]
         finally:

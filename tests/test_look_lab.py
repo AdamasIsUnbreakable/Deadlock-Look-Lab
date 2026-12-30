@@ -84,8 +84,12 @@ class Values(unittest.TestCase):
         self.assertEqual(look("video/r_citadel_dlss_settings_mode=4")["video"], {"r_citadel_dlss_settings_mode": "4", "mat_viewportscale": "1.0"})
         for bad in ("ConVars/r_drawropes=0", "ConVars/r_drawropes=2", 'ConVars/r_texture_pool_size=1" // x', "ConVars/r_texture_pool_size=nan",
                     "ConVars/r_texture_pool_size=1\n", "ConVars/r_citadel_shadow_quality=2", "ConVars/lb_enable_lights=1", "ConVars/fps_max=5",
-                    "video/defaultres=1", "video/Version=1", "ConVars/sv_cheats=1", "mat_viewportscale", ""):
+                    "ConVars/r_texture_pool_size=١٢", "video/defaultres=1", "video/Version=1", "ConVars/sv_cheats=1", "mat_viewportscale", ""):
             self.assertIsNone(look(bad), bad)
+
+    def test_capitals_do_not_make_a_second_line(self):
+        catalog = Catalog(self.WORDS, pretend.GAMEINFO.replace(b"r_drawropes", b"R_DrawRopes"), pretend.VIDEO)
+        self.assertEqual([key for key in catalog.keys if key.lower() == "convars/r_drawropes"], ["ConVars/R_DrawRopes"])
 
     def test_every_offered_value_works(self):
         for row in self.catalog.all():
@@ -491,6 +495,31 @@ class Whole(Case):
         state = self.call("/api/pick", {"id": ids[0], "wanted": False})
         self.assertIn(ids[0], [s["id"] for s in state["settings"]])  # it stays in the list while it is saved
         self.call("/api/save", {"ids": []})
+        self.same()
+
+    def test_two_settings_that_change_the_same_thing(self):
+        """The saved result is the tested one, whatever the order, and a group test says nothing about the one that lost."""
+        full, scale = "video/r_citadel_dlss_settings_mode=4", "video/mat_viewportscale=0.5"
+        for ids in ([full, scale], [scale, full]):
+            with mock.patch.object(self.lab, "_in_game", return_value={"ms": 8}) as test:
+                self.call("/api/measure", {"scene": "neon", "trials": [ids]})
+                self.wait()
+            self.call("/api/save", {"ids": ids})
+            now = video.read(self.video.read_bytes())
+            self.assertEqual(test.call_args[0][2], {name: now[name] for name in ("r_citadel_dlss_settings_mode", "mat_viewportscale")})
+            self.assertEqual(now["mat_viewportscale"], "0.5")
+            self.call("/api/save", {"ids": []})
+            self.same()
+        with mock.patch.object(self.lab, "_in_game", return_value={"ms": 8}) as test:
+            self.call("/api/measure", {"scene": "neon", "trials": [["resolution"], [scale], ["fog"]], "group": True})
+            self.wait()
+        self.assertEqual([call[0][4] for call in test.call_args_list], [None, None, None, 8, 8])
+
+    def test_undo_after_an_update(self):
+        """The old replay doesn't play anymore, but a save can still be undone."""
+        self.call("/api/save", {"ids": ["fog", "resolution"]})
+        (self.mod / "steam.inf").write_text("ClientVersion=7000\n")
+        self.assertEqual(self.call("/api/save", {"ids": []})["saved"], [])
         self.same()
 
     def test_measure_and_save(self):

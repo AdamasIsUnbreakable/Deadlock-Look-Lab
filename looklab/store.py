@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import game, video
-from .preset import PresetError, digest, lift, preset_id, remember
+from .preset import PresetError, change, digest, preset_id, remember
 
 STATE = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "looklab"
 
@@ -210,6 +210,8 @@ class Store:
             return {}
         before = self.video_baseline()
         old, values = video.read(before), {k: v for look in looks.values() for k, v in look.items()}
+        # Two looks can set the same thing. The last one wins, so only that one remembers it.
+        looks = {i: {k: v for k, v in look.items() if values[k] == v} for i, look in looks.items()}
         record = json.dumps({"looks": looks, "old": {k: old[k] for k in values if k in old}}).encode() if looks else None
         return {self.video_record: record, self.video: video.change(before, values)}
 
@@ -222,9 +224,9 @@ class Store:
         """The old config: gameinfo.gi as it was before anything Look Lab saved."""
         return self._before()[0]
 
-    def save(self, ids, names, looks=None):
-        """Make the saved looks exactly `ids` (in gameinfo.gi) and `looks` (video settings by id).
-        Without any, everything goes back to how it was."""
+    def save(self, ids, names, looks=None, values=None):
+        """Make the saved looks exactly `ids` (in gameinfo.gi: `names` without the preset, `values` as given) and
+        `looks` (video settings by id). Without any, everything goes back to how it was."""
         self._check_clean()
         old, more = self._record(), self._video_files(looks or {})
         if looks and not more:
@@ -233,19 +235,23 @@ class Store:
             return self._write_all(more)
         before, notes = self._before()
         preset = preset_id(before)
-        if not preset or notes is None:
-            raise PresetError("Grimoire's performance preset isn't applied, so there is nothing to change.")
-        if old and digest(read(self.sidecar) or b"") != old["afterNotes"]:
+        if preset and notes is None:
+            raise PresetError("Grimoire's own notes are missing. Apply your preset again in Grimoire, then try again.")
+        if old and preset and digest(read(self.sidecar) or b"") != old["afterNotes"]:
             raise PresetError("Grimoire changed its own notes since your last save. "
                               "Apply your preset again in Grimoire, then reopen Look Lab.")
         after, after_notes, record = before, notes, None
         if ids:
-            after, changed = lift(before, names)
-            after_notes = remember(notes, preset, changed, after)
+            after, changed = change(before, names, values or {})
+            if preset:
+                after_notes = remember(notes, preset, changed, after)
             write(self.state / "saved-gameinfo.before", before)
-            write(self.state / "saved-grimoire.before", notes)
-            record = json.dumps({"ids": ids, "after": digest(after), "afterNotes": digest(after_notes)}).encode()
-        self._write_all({self.record: record, self.gameinfo: after, self.sidecar: after_notes, **more})
+            write(self.state / "saved-grimoire.before", notes or b"")
+            record = json.dumps({"ids": ids, "after": digest(after), "afterNotes": digest(after_notes or b"")}).encode()
+        files = {self.record: record, self.gameinfo: after, **more}
+        if preset:  # without one, Grimoire has no part in this
+            files[self.sidecar] = after_notes
+        self._write_all(files)
 
     def _write_all(self, files):
         """Write all of `files` (None removes one), or none of them if that fails or is cut off."""

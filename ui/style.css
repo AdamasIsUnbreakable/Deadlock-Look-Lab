@@ -135,3 +135,15 @@ nav button[aria-pressed=true] { background: var(--text); color: var(--ink); }
 .keptrow small { display: block; color: var(--warn); }
 .narrow .buttons { margin: 20px 0 12px; }
 .pause { min-width: 88px; } /* so nothing moves when the word changes */
+
+/* All settings */
+.all-settings { max-width: 1100px; margin: 0 auto; padding: 40px 28px; }
+.all-settings input { min-height: 44px; padding: 0 16px; border: 2px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; }
+.all-settings .find { width: 100%; margin: 8px 0 14px; font-size: 18px; }
+.all-settings .value { width: 130px; }
+.all-settings button[aria-pressed=true] { background: var(--text); color: var(--ink); }
+.setting { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 3fr) minmax(0, 6fr); gap: 8px 24px; align-items: center; padding: 14px 0; border-top: 1px solid var(--raised); }
+.setting p { margin: 2px 0 0; }
+.setting strong, .setting .code { display: block; overflow-wrap: anywhere; }
+.setting .code { color: var(--quiet); }
+@media (max-width: 800px) { .setting { grid-template-columns: minmax(0, 1fr); } }

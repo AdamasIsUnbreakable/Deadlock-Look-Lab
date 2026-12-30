@@ -4,7 +4,7 @@ They win over the same settings in gameinfo.gi, so a look that Grimoire's preset
 """
 import re
 
-ENTRY = re.compile(r'^([ \t]*"(?:setting\.)?([\w.]+)"[ \t]+")([^"]*)(".*)$', re.M)
+ENTRY = re.compile(r'^([ \t]*"(setting\.)?([\w.]+)"[ \t]+")([^"]*)(".*)$', re.M)
 
 
 FIRST_ACCOUNT = 76561197960265728  # Steam's long ids start here, and the folders in userdata count from it
@@ -24,13 +24,17 @@ def account(steam):
 
 
 def find(steam):
-    """The video.txt of the Steam account in use, or else the one written last. None when there is none."""
+    """The video.txt of the Steam account in use, or else of the one that played last. None when there is none."""
+    def played(path):
+        always = path.with_name("machine_convars.vcfg")  # written every time Deadlock starts, unlike video.txt
+        return (always if always.exists() else path).stat().st_mtime
     found = steam.glob(f"userdata/{account(steam) or '*'}/1422450/local/cfg/video.txt")
-    return max(found, key=lambda path: path.stat().st_mtime, default=None)
+    return max(found, key=played, default=None)
 
 
-def read(data):
-    return {m[2]: m[3] for m in ENTRY.finditer(data.decode("latin-1"))}
+def read(data, menu_only=False):
+    """Every value in the file, or only the settings and not the notes about the PC."""
+    return {m[3]: m[4] for m in ENTRY.finditer(data.decode("latin-1")) if m[2] or not menu_only}
 
 
 def plain(value):
@@ -48,7 +52,7 @@ def same(a, b):
 def change(data, values):
     """`data` with the settings in `values`. Settings the file doesn't have are left out."""
     def new(m):
-        return f"{m[1]}{values[m[2]]}{m[4]}" if m[2] in values and not same(m[3], values[m[2]]) else m[0]
+        return f"{m[1]}{values[m[3]]}{m[5]}" if m[3] in values and not same(m[4], values[m[3]]) else m[0]
     return ENTRY.sub(new, data.decode("latin-1")).encode("latin-1")
 
 

@@ -13,9 +13,16 @@ const TEXT = {
   clip: "Each side plays at the average frame rate it was measured at. Stutters don't show, and your monitor has to be fast enough to show the difference.",
   slowClip: "The recording missed frames, so this clip looks choppier than the game did. Go by the numbers.",
   marks: "To reach an FPS mark, the bar has to end before it.",
-  save: "Saving changes only the settings listed here. The rest of your Grimoire preset and video settings stays as it is.",
+  save: "Saving changes only the settings listed here. The rest of your config and video settings stays as it is.",
   changed: "You've changed this list since you last saved.",
   savedNow: "Saved. It applies the next time you open Deadlock.",
   undone: "The save was undone. Your old settings are back.",
+  all: "Pick a value and it joins the list on the Compare page. Test it there, then keep it if you like it.",
+  ignored: {
+    gone: "Deadlock doesn't have this setting anymore.",
+    locked: "Deadlock doesn't let a config change this one.",
+    video: "Your video menu decides this one. Change it under Video menu.",
+  },
+  notHere: "Screen size, monitor, V-Sync and the FPS limit aren't here, because a test sets its own. Change those in Deadlock.",
   closed: "You can close this page. Open Deadlock normally to play.",
 };

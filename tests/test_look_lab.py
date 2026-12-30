@@ -18,6 +18,7 @@ from unittest import mock
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import pretend
 from looklab import clip, game, preset, replay, server, store, vconsole, video
+from looklab.catalog import Catalog
 from looklab.lab import Lab, trial_name
 
 CONFIG = json.loads((pretend.ROOT / "settings.json").read_text())
@@ -52,6 +53,47 @@ class Preset(unittest.TestCase):
     def test_lifting_twice_changes_nothing(self):
         once, _ = preset.lift(pretend.GAMEINFO, ["r_ssao", "SceneSystem/VolumetricFog"])
         self.assertEqual(preset.lift(once, ["r_ssao", "SceneSystem/VolumetricFog"]), (once, {}))
+
+
+class Values(unittest.TestCase):
+    """Settings changed to a chosen value."""
+    WORDS = json.loads((pretend.ROOT / "all-settings.json").read_text())
+
+    def setUp(self):
+        self.catalog = Catalog(self.WORDS, pretend.GAMEINFO, pretend.VIDEO)
+
+    def test_change(self):
+        new, changed = preset.change(pretend.GAMEINFO, ["r_ssao", "r_drawropes"], {
+            "ConVars/r_drawropes": "true", "ConVars/fog_max": "3", "SceneSystem/VolumetricFog": "2"})
+        self.assertEqual(changed, {"ConVars/r_ssao": {"omit": True}, "ConVars/r_drawropes": {"value": "true"},
+                                   "ConVars/fog_max": {"value": "3"}, "SceneSystem/VolumetricFog": {"value": "2"}})
+        self.assertIn(b'\t\tr_drawropes "true" // grimoire-perf added\r\n', new)
+        self.assertIn(b'VolumetricFog "2" // keep {this} // grimoire-perf was 1\r\n', new)
+        self.assertIn(b'\t\tfog_max "3" // grimoire-perf added\r\n\t\t// ==== Grimoire Performance Config END', new)
+        self.assertRaises(preset.PresetError, preset.change, pretend.GAMEINFO, [], {"SceneSystem/Unknown": "1"})
+
+    def test_grimoires_pins_follow(self):
+        notes = json.dumps({"presetId": "eskay", "pinnedConvars": {"a": {"value": "1", "enabled": True}, "b": {"value": "1", "enabled": True}}})
+        after = json.loads(preset.remember(notes, "eskay", {"ConVars/a": {"value": "2"}, "ConVars/b": {"omit": True}}, b""))
+        self.assertEqual(after["pinnedConvars"], {"a": {"value": "2", "enabled": True}, "b": {"value": "1", "enabled": False}})
+
+    def test_what_can_be_chosen(self):
+        look = self.catalog.look
+        self.assertEqual(look("ConVars/r_drawropes=1")["set"], {"ConVars/r_drawropes": "1"})
+        self.assertEqual(look("ConVars/r_drawropes")["lines"], ["ConVars/r_drawropes"])
+        self.assertEqual(look("video/r_citadel_dlss_settings_mode=4")["video"], {"r_citadel_dlss_settings_mode": "4", "mat_viewportscale": "1.0"})
+        for bad in ("ConVars/r_drawropes=0", "ConVars/r_drawropes=2", 'ConVars/r_texture_pool_size=1" // x', "ConVars/r_texture_pool_size=nan",
+                    "ConVars/r_texture_pool_size=1\n", "ConVars/r_citadel_shadow_quality=2", "ConVars/lb_enable_lights=1", "ConVars/fps_max=5",
+                    "video/defaultres=1", "video/Version=1", "ConVars/sv_cheats=1", "mat_viewportscale", ""):
+            self.assertIsNone(look(bad), bad)
+
+    def test_every_offered_value_works(self):
+        for row in self.catalog.all():
+            for value, _name in row["choices"]:
+                if not row["ignored"] and not video.same(value, row["now"]):
+                    self.assertTrue(self.catalog.look(f"{row['key']}={value}"), (row["key"], value))
+            if row["undo"] and not row["ignored"]:
+                self.assertTrue(self.catalog.look(row["key"]), row["key"])
 
 
 class Store(Case):
@@ -150,13 +192,27 @@ class Store(Case):
         self.assertRaises(preset.PresetError, self.store.save, [], [])
         self.assertEqual(self.gameinfo.read_bytes(), now)
 
-    def test_no_save_without_a_preset(self):
-        self.gameinfo.write_bytes(b"stock")
-        self.assertRaises(preset.PresetError, self.store.save, ["a"], ["r_ssao"])
-        self.assertEqual(self.gameinfo.read_bytes(), b"stock")
+    def test_save_without_a_preset(self):
+        """Grimoire's preset can be turned off. Look Lab then writes its own lines, and Grimoire's notes stay as they are."""
+        plain = b'"GameInfo"\r\n{\r\n\tConVars\r\n\t{\r\n\t\tr_mine "1"\r\n\t}\r\n}\r\n'
+        self.gameinfo.write_bytes(plain)
+        self.store.save(["ConVars/r_ssao=0"], [], None, {"ConVars/r_ssao": "0", "ConVars/r_mine": "2"})
+        self.assertEqual(self.gameinfo.read_bytes(), plain.replace(b'\t\tr_mine "1"', b'\t\tr_ssao "0" // set with Look Lab\r\n\t\tr_mine "2"'))
+        self.assertEqual(self.store.saved(), ["ConVars/r_ssao=0"])
+        self.assertEqual(self.notes.read_bytes(), self.before)
+        self.store.save([], [])
+        self.assertEqual(self.gameinfo.read_bytes(), plain)
+
+    def test_turning_the_preset_off_after_a_save(self):
+        """The file is Grimoire's again, so there is nothing saved and nothing to undo over it."""
+        self.store.save(["a"], ["r_ssao"])
+        self.gameinfo.write_bytes(b'"GameInfo"\n{\n\tConVars\n\t{\n\t}\n}\n')
+        self.assertEqual(self.store.saved(), [])
+        self.assertEqual(self.store.baseline(), self.gameinfo.read_bytes())
 
 
 class Game(unittest.TestCase):
+
     def test_running_apps(self):
         procs = [(1, ["reaper", "SteamLaunch", "AppId=620"]), (2, ["Z:\\game\\bin\\win64\\deadlock.exe"]),
                  (3, ["zsh", "-c", "ps | grep deadlock.exe; SteamLaunch AppId=1"])]
@@ -412,6 +468,32 @@ class Whole(Case):
                 return state
             time.sleep(0.05)
         self.fail(f"still waiting: {state['job']} {state['message']}")
+
+    def test_chosen_values(self):
+        self.assertIn("ConVars/r_drawropes", [s["key"] for s in self.call("/api/all")["settings"]])
+        self.assertEqual(self.call("/api/pick", {"id": "ConVars/r_drawropes=7", "wanted": True})["code"], 409)
+        self.call("/api/pick", {"id": "ConVars/r_texture_pool_size=900", "wanted": True})
+        self.call("/api/pick", {"id": "ConVars/r_drawropes", "wanted": True})
+        self.call("/api/pick", {"id": "video/r_dlss_preset=10", "wanted": True})
+        state = self.call("/api/pick", {"id": "ConVars/r_texture_pool_size=1600", "wanted": True})  # in place of 900
+        ids = ["ConVars/r_drawropes", "video/r_dlss_preset=10", "ConVars/r_texture_pool_size=1600"]
+        self.assertEqual([s["id"] for s in state["settings"] if s["key"]], ids)
+        self.assertIn("Measure", self.call("/api/save", {"ids": ids})["error"])
+        self.same()
+        self.call("/api/measure", {"scene": "neon", "trials": [ids]})
+        state = self.wait()
+        self.assertEqual(state["message"], "")
+        self.same()
+        self.assertEqual(state["results"]["neon"][trial_name(ids)]["ms"], 7.95)
+        self.assertTrue((self.dir / "state/results" / state["resultsId"] / state["results"]["neon"][trial_name(ids)]["picture"]).exists())
+        self.assertEqual(sorted(self.call("/api/save", {"ids": ids})["saved"]), sorted(ids))
+        self.assertIn(b'r_texture_pool_size "1600" // grimoire-perf added', self.gameinfo.read_bytes())
+        self.assertIn(b'// r_drawropes "false"', self.gameinfo.read_bytes())
+        self.assertIn(b'r_dlss_preset"\t\t"10"', self.video.read_bytes())
+        state = self.call("/api/pick", {"id": ids[0], "wanted": False})
+        self.assertIn(ids[0], [s["id"] for s in state["settings"]])  # it stays in the list while it is saved
+        self.call("/api/save", {"ids": []})
+        self.same()
 
     def test_measure_and_save(self):
         self.call("/api/measure", {"scene": "neon", "trials": [["shadows"], ["fog", "contact"]]})

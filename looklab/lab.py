@@ -260,15 +260,16 @@ class Lab:
         group = group and len(todo) > 1
         # The same config can differ more between two evenings than most looks cost, so a group gets a fresh old config
         first = [[], everything] if group else [[]] if "base" not in have else []
+        plan = first + todo
 
         def work():
             cheap = None
-            for n, ids in enumerate(first + todo):
+            for n, ids in enumerate(plan):
                 if group and n == len(first):
                     cheap = self._cheap(scene, everything)
                 self._step(done=n, trial=ids, clipsOnly=bool(cheap), since=time.monotonic())
                 self._trial(found, ids, cheap)
-        self._start({"kind": "measure", "scene": scene, "trials": len(first + todo), "group": group, "trial": (first + todo or [[]])[0]}, work)
+        self._start({"kind": "measure", "scene": scene, "trials": len(plan), "group": group, "trial": plan[0] if plan else []}, work)
 
     def _cheap(self, scene, ids):
         """(name, ms) of the test of these looks together when it costs less than two tests of the same config can differ."""
@@ -315,8 +316,8 @@ class Lab:
     def _video(self, ids):
         return {name: value for i in ids for name, value in self.look(i).get("video", {}).items()}
 
-    def _trial(self, scene, ids, group=None):
-        """With a cheap `group` test, (name, ms), only take the picture and clip, at the frame rate of that test."""
+    def _trial(self, scene, ids, cheap=None):
+        """With a `cheap` group test, (name, ms), only take the picture and clip, at the frame rate of that test."""
         problem = self.problem()  # again for every test: the firewall can be turned off halfway through a list
         if problem:
             raise PresetError(problem["text"])
@@ -327,9 +328,9 @@ class Lab:
         game.nothing_open()  # before any file is swapped, because an open Deadlock can write video.txt itself
         picture = f"{scene['id']}-{file_name(ids)}-{int(time.time())}.png"
         try:
-            got = self._in_game(scene, patched, self._video(ids), folder / picture, group and group[1])
-            if group:
-                got["group"] = group[0]
+            got = self._in_game(scene, patched, self._video(ids), folder / picture, cheap and cheap[1])
+            if cheap:
+                got["group"] = cheap[0]
         finally:
             self.recording.unlink(missing_ok=True)
         results = self._read_results(folder)

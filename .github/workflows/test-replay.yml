@@ -1,0 +1,49 @@
+name: Test guard checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  guard-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: python3 -B scripts/test_guard/test_integrity.py -v
+  unittest:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [candidate, originals]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Restore original cases over the candidate merge
+        if: matrix.suite == 'originals'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test "$(git rev-parse HEAD^1)" = "$BASE"
+          git restore --source="$BASE" --worktree -- tests settings.json ui/scenes
+          git diff --exit-code "$BASE" -- tests settings.json ui/scenes
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg imagemagick zstd
+      - name: Run pretend game tests
+        run: |
+          python3 - <<'PY'
+          import sys, unittest
+          suite = unittest.defaultTestLoader.discover("tests")
+          count = suite.countTestCases()
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          print("Discovered", count, "ran", result.testsRun, "skipped", len(result.skipped))
+          sys.exit(0 if count and count == result.testsRun and
+                   len(result.skipped) < count and result.wasSuccessful() else 1)
+          PY
